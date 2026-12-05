@@ -220,8 +220,8 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     wave.setTooltip (juce::String::fromUTF8 ("Aaltomuoto. Vedä S / E (soiton alku ja loppu) ja LS / LE (looppi) hiirellä. Pudota äänitiedosto tähän tai mihin tahansa kohtaan ikkunassa."));
     // sarakkeet: alue (väriteemoissa oma väri), osiot ylhäältä alas
     struct Col { int area; std::vector<const char*> sections; };
-    const std::vector<Col> cols = { { 0, { "SAMPLE" } }, { 1, { "LOOP", "FLATTEN" } }, { 2, { "FILTER" } }, { 3, { "ENV 1 (AMP)", "ENV 2 (FILTER)" } }, { 4, { "OUTPUT" } } };
-    const int x0 = 12, colW = 206, gap = 10, y0 = 262, rowH = 20, headH = 24;
+    const std::vector<Col> cols = { { 0, { "SAMPLE" } }, { 1, { "LOOP", "FLATTEN" } }, { 2, { "ENGINE" } }, { 3, { "FILTER" } }, { 4, { "ENV 1 (AMP)", "ENV 2 (FILTER)" } }, { 5, { "OUTPUT" } } };
+    const int x0 = 12, colW = 192, gap = 11, y0 = 262, rowH = 20, headH = 24;
     for (int ci = 0; ci < (int) cols.size(); ++ci)
     {
         const int x = x0 + ci * (colW + gap);
@@ -256,11 +256,38 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&themeBtn), [this] (int r) { if (r > 0) { proc.setTheme (r - 1); applyTheme(); } });
     };
     setSize (kW, kH);
+    layoutEngine();
     setWantsKeyboardFocus (false);
     startTimerHz (20);
     if (proc.lastError.isNotEmpty()) status (proc.lastError);
 }
 TaikinaEditor::~TaikinaEditor() { setLookAndFeel (nullptr); }
+
+// ENGINE-sarake: vain valitun moottorin säätimet, ylhäältä alas
+void TaikinaEditor::layoutEngine()
+{
+    const int m = juce::roundToInt (proc.apvts.getRawParameterValue ("mode")->load());
+    if (m == shownMode) return;
+    shownMode = m;
+    static const std::vector<std::vector<const char*>> show = {
+        {},                                                                                          // CLASSIC
+        { "scan", "speed", "formant" },                                                              // STRETCH
+        { "scan", "speed", "grSize", "grDensity", "grSpray", "grPitchRnd", "grPanRnd", "grReverse" },  // GRAIN
+        { "scan", "speed", "formant" },                                                              // FREEZE (tulossa)
+        { "scan", "speed", "formant" } };                                                            // RESYNTH (tulossa)
+    const auto& list = show[(size_t) juce::jlimit (0, (int) show.size() - 1, m)];
+    juce::Rectangle<int> area;
+    for (auto& s : sections) if (s.name == "ENGINE") area = s.r;
+    int y = area.getY() + 24;
+    for (auto& r : rows)
+    {
+        if (juce::String (r->def.section) != "ENGINE") continue;
+        int at = -1; for (size_t i = 0; i < list.size(); ++i) if (juce::String (list[i]) == r->def.id) at = (int) i;
+        r->setVisible (at >= 0);
+        if (at >= 0) r->setTopLeftPosition (area.getX(), y + at * 20);
+    }
+    repaint();
+}
 
 void TaikinaEditor::applyTheme()
 {
@@ -303,6 +330,19 @@ void TaikinaEditor::paint (juce::Graphics& g)
         g.drawText (s.name, s.r.getX(), s.r.getY(), s.r.getWidth(), 18, juce::Justification::bottomLeft);
         g.setColour (sp.dim); g.fillRect (s.r.getX(), s.r.getY() + 19, s.r.getWidth(), 1);
     }
+    // ENGINE-sarakkeen otsikko ja ohje (CLASSIC: ei omia säätimiä)
+    for (const auto& s : sections)
+        if (s.name == "ENGINE")
+        {
+            const auto& sp = tkui::pal (s.area);
+            g.setFont (tkui::mono (13.0f, true)); g.setColour (sp.bright);
+            g.drawText (tk::u8 (tk::modeNames()[(size_t) juce::jlimit (0, tk::emCount - 1, shownMode)]), s.r.getX(), s.r.getY(), s.r.getWidth(), 18, juce::Justification::bottomRight);
+            if (shownMode == tk::emClassic)
+            {
+                g.setFont (tkui::mono (12.0f)); g.setColour (sp.mid);
+                g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 110, juce::Justification::topLeft, 8);
+            }
+        }
     // tilarivi
     g.setColour (p.dim); g.fillRect (0, kH - 28, kW, 1);
     g.setFont (tkui::mono (12.5f)); g.setColour (p.mid);
@@ -325,6 +365,7 @@ void TaikinaEditor::timerCallback()
     for (auto& r : rows)
         if (juce::String (r->def.id) == "luonne") { const bool d = ! kh::Suodin::usesLuonne (ft); if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
         else if (juce::String (r->def.id) == "root") { const bool d = proc.apvts.getRawParameterValue ("autoRoot")->load() > 0.5f; if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
+    layoutEngine();
     if (statusAt != 0 && juce::Time::getMillisecondCounter() - statusAt > 8000) { statusAt = 0; repaint (0, kH - 28, kW, 28); }
 }
 

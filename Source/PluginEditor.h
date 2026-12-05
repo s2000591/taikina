@@ -86,7 +86,9 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
     void fileDragEnter (const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
     void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
-    static constexpr int kW = 1100, kH = 720;
+    static constexpr int kW = 1240, kH = 720;
+    void layoutEngine();   // ENGINE-sarakkeen rivit valitun moottorin mukaan
+    int shownMode = -1;
     void status (const juce::String& s) { statusText = s; statusAt = juce::Time::getMillisecondCounter(); repaint (0, kH - 28, kW, 28); }
     void applyTheme();
 

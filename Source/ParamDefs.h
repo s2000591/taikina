@@ -44,7 +44,7 @@ inline const std::vector<Def>& defs()
     static const std::vector<Def> d = {
         // --- SAMPLE
         { "mode", "SAMPLE", "MODE", 0, emCount - 1, 0, 0, fmChoice, &modeNames(), [] (Params& p, float v) { p.mode = toI (v); },
-          "Soittotapa. CLASSIC = tavallinen uudelleensamplaus (sävel ja nopeus yhdessä). STRETCH, GRAIN, FREEZE ja RESYNTH tulevat seuraavissa versioissa." },
+          "Soittotapa. CLASSIC = tavallinen uudelleensamplaus (sävel ja nopeus yhdessä). STRETCH = sävel ja aika erikseen (formantit säilyvät). GRAIN = rakeiden pilvi. FREEZE ja RESYNTH: spektrin jäädytys ja oskillaattoripankki." },
         { "interp", "SAMPLE", "QUALITY", 0, inCount - 1, 1, 0, fmChoice, &interpNames(), [] (Params& p, float v) { p.interp = toI (v); },
           "Interpolointi. HQ = ikkunoitu sinc (ei laskostumista ylös viritettäessä), NORMAL = Hermite, VINTAGE = ei interpolointia (SP-1200 / Amiga -aliasointi tarkoituksella)." },
         { "tune", "SAMPLE", "TUNE", -48, 48, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.tune = v; }, "Viritys puolisävelinä." },
@@ -70,6 +70,19 @@ inline const std::vector<Def>& defs()
         { "flatAmt", "FLATTEN", "AMOUNT", 0, 1, 1, 0, fmPct, nullptr, [] (Params&, float) {}, "Kuinka paljon verhoa tasoitetaan (100 % = täysin tasainen).", true },
         { "flatAtk", "FLATTEN", "KEEP ATTACK", 0, 500, 0, 80, fmSec, nullptr, [] (Params&, float) {},
           "Alku säilyy ennallaan näin monta millisekuntia (esim. jousen raapaisu, kitaran näppäys), sitten tasoitus alkaa 20 ms:n liukumalla.", true },
+        // --- ENGINE (moottorikohtaiset; näkyvät valitun moottorin mukaan)
+        { "scan", "ENGINE", "SCAN", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.scan = v; },
+          "Lukukohdan siirto samplessa (osuus pituudesta). Lisätään soittokohtaan: moduloitava kuin wavetable. STRETCH, GRAIN, FREEZE, RESYNTH." },
+        { "speed", "ENGINE", "SPEED", -2, 2, 1, 0, fmPct, nullptr, [] (Params& p, float v) { p.speed = v; },
+          "Ajan kulku samplessa sävelestä riippumatta: 100 % = alkuperäinen nopeus, 50 % = kaksi kertaa pidempi, 0 % = paikallaan (jäädytetty kohta), negatiivinen = takaperin." },
+        { "formant", "ENGINE", "FORMANT", -24, 24, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.formant = v; },
+          "STRETCH: äänen värin (formanttien) siirto sävelestä erikseen. 0 = luonnollinen (vokaali ei muutu pikkuoravaksi), + = pienempi kaikukoppa, − = suurempi. Toimii sävelkorkeisella samplella." },
+        { "grSize", "ENGINE", "SIZE", 0.003f, 1.0f, 0.08f, 0.08f, fmSec, nullptr, [] (Params& p, float v) { p.grSize = v; }, "Rakeen pituus." },
+        { "grDensity", "ENGINE", "DENSITY", 0.5f, 200, 30, 20, fmInt, nullptr, [] (Params& p, float v) { p.grDensity = v; }, "Rakeita sekunnissa (äänissä erikseen)." },
+        { "grSpray", "ENGINE", "SPRAY", 0, 2, 0.02f, 0.2f, fmSec, nullptr, [] (Params& p, float v) { p.grSpray = v; }, "Rakeiden paikan hajonta lukukohdan ympärillä." },
+        { "grPitchRnd", "ENGINE", "PITCH RND", 0, 1200, 0, 100, fmCents, nullptr, [] (Params& p, float v) { p.grPitchRnd = v; }, "Rakeiden sävelen satunnaisuus (sentteinä, 1200 = oktaavi)." },
+        { "grPanRnd", "ENGINE", "PAN RND", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.grPanRnd = v; }, "Rakeiden panoroinnin satunnaisuus (stereoleveys)." },
+        { "grReverse", "ENGINE", "REVERSE", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.grReverse = v; }, "Takaperin soivien rakeiden osuus." },
         // --- FILTER
         { "ftype", "FILTER", "TYPE", 0, kh::Suodin::tCount - 1, 1, 0, fmChoice, &filterNames(), [] (Params& p, float v) { p.filterType = toI (v); },
           "Suodintyyppi kirjastosta: kaikki samat kuin Juniperissa ja MRG LPF/a." },

@@ -34,6 +34,24 @@ struct Sample
     std::string name;
     // aaltomuodon kuva (käyttöliittymä): huiput 1024 palassa
     std::vector<float> overview;
+    // STRETCH: perusjaksojen merkit (näyte-indeksit, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
+    std::vector<int> marks;
+    // lähin merkki kohtaan pos (indeksi marks-taulukkoon)
+    int markNear (double pos) const
+    {
+        if (marks.empty()) return -1;
+        auto it = std::lower_bound (marks.begin(), marks.end(), (int) pos);
+        int i = (int) (it - marks.begin());
+        if (i >= (int) marks.size()) i = (int) marks.size() - 1;
+        if (i > 0 && std::abs (marks[(size_t) i - 1] - pos) < std::abs (marks[(size_t) i] - pos)) --i;
+        return i;
+    }
+    double periodAt (int i) const
+    {
+        if (marks.size() < 2) return rootHz > 0 ? rate / rootHz : 0.0;
+        i = std::clamp (i, 0, (int) marks.size() - 2);
+        return (double) (marks[(size_t) i + 1] - marks[(size_t) i]);
+    }
     float at (int c, int i) const { return (i < 0 || i >= length) ? 0.0f : ch[c][(size_t) i]; }
 };
 
@@ -95,6 +113,43 @@ inline void flatten (std::vector<float>& L, std::vector<float>& R, int n, double
     }
 }
 
+// Perusjaksojen merkit (PSOLA): ensimmäinen merkki = itseisarvon huippu ensimmäisen jakson sisällä, seuraava haetaan
+// edellisestä jakson päähän (0,8 ... 1,25 x edellinen jakso) parhaalla normalisoidulla korrelaatiolla edellisen jakson
+// kanssa. Seuraa vibratoa ja liukuja (jakso rajataan 0,5 ... 2 x perusjakso). Hiljaisissa kohdissa merkit jatkuvat
+// tasavälein (ei hyppyjä).
+inline std::vector<int> pitchMarks (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, double rootHz)
+{
+    std::vector<int> m;
+    if (rootHz < 25.0 || n < 64 || n > (int) (120.0 * rate)) return m;
+    std::vector<float> x ((size_t) n);
+    for (int i = 0; i < n; ++i) x[(size_t) i] = 0.5f * (L[(size_t) i] + R[(size_t) i]);
+    const double P0 = rate / rootHz;
+    int t = 0; { float best = -1; for (int i = 0; i < (int) P0 && i < n; ++i) if (std::abs (x[(size_t) i]) > best) { best = std::abs (x[(size_t) i]); t = i; } }
+    double P = P0;
+    m.reserve ((size_t) (n / P0) + 16);
+    while (t < n)
+    {
+        m.push_back (t);
+        const int w = (int) std::lround (P);
+        const int lo = t + (int) (0.8 * P), hi = t + (int) (1.25 * P);
+        if (hi + w >= n) break;
+        double xx = 0; for (int k = 0; k < w; ++k) xx += (double) x[(size_t) (t + k)] * x[(size_t) (t + k)];
+        int bestC = t + w; double bestS = -2.0;
+        if (xx > 1e-9)
+            for (int c = lo; c <= hi; ++c)
+            {
+                double xy = 0, yy = 0;
+                for (int k = 0; k < w; ++k) { const double a = x[(size_t) (t + k)], b = x[(size_t) (c + k)]; xy += a * b; yy += b * b; }
+                const double sc = yy > 1e-12 ? xy / std::sqrt (xx * yy) : -1.0;
+                if (sc > bestS) { bestS = sc; bestC = c; }
+            }
+        const double np = std::clamp ((double) (bestC - t), 0.5 * P0, 2.0 * P0);
+        P = bestS > 0.5 ? np : P;   // epäselvä kohta: jakso ennallaan
+        t += (int) std::lround (bestS > 0.5 ? np : P);
+    }
+    return m;
+}
+
 // Rakentaa soitettavan samplen alkuperäisestä (kanavat, näytetaajuus): analyysi, FLATTEN, yleiskuva.
 // rootHzHint > 0: käytetään (analyysi tehty jo aiemmin), muuten analysoidaan.
 inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::vector<float>& inR, int channels, double rate,
@@ -115,6 +170,7 @@ inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::
     flatten (s->ch[0], s->ch[1], s->length, rate, s->rootHz, fo);
     float pk = 0; for (int c = 0; c < 2; ++c) for (auto v : s->ch[c]) pk = std::max (pk, std::abs (v));
     s->peak = pk;
+    s->marks = pitchMarks (s->ch[0], s->ch[1], s->length, rate, s->rootHz);
     s->overview.assign (1024, 0.0f);
     for (int i = 0; i < s->length; ++i)
     {

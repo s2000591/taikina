@@ -78,7 +78,9 @@ int main (int argc, char** argv)
         if (os.openedOk()) { os.setPosition (0); os.truncate(); png.writeImageToStream (img, os); }
     };
     shot ("ui.png");
+    p.apvts.getParameter ("mode")->setValueNotifyingHost (p.apvts.getParameter ("mode")->convertTo0to1 (2.0f));
     p.setTheme (4); shot ("ui_neon.png"); p.setTheme (0);
+    p.apvts.getParameter ("mode")->setValueNotifyingHost (0.0f);
     std::printf ("%d virhettä\n", fails);
     return fails;
 }

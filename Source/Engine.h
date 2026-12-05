@@ -5,7 +5,15 @@
 // Moottorit (yhteinen lukupää Reader, moottorikohtainen tila äänessä):
 //   CLASSIC  uudelleensamplaus (NORMAL Hermite / HQ sinc / VINTAGE), alku ja loppu, käänteinen, looppi
 //            (eteen tai edestakaisin, ristihäivytys loopin saumassa)
-//   (STRETCH, GRAIN, FREEZE, RESYNTH: tulossa; siihen asti soivat kuten CLASSIC)
+//   STRETCH  sävel ja aika erikseen. Sävelkorkeinen sample: TD-PSOLA perusjaksojen merkeistä (Sample::marks):
+//            jakson mittaiset Hann-rakeet (2 jaksoa) toistetaan uuden sävelen tahdissa, joten formantit pysyvät
+//            (FORMANT siirtää niitä erikseen lukemalla rakeet nopeammin tai hitaammin). Muu sample: 60 ms:n rakeet
+//            50 %:n limityksellä, sävel rakeiden lukunopeudesta (formantit seuraavat säveltä).
+//   GRAIN    rakeiden pilvi: tiheys, koko, hajonta (SPRAY), sävelen ja panoroinnin satunnaisuus, takaperin-osuus.
+//   Aika (STRETCH ja GRAIN): lukukohta alkaa START-kohdasta ja etenee SPEED-nopeudella (1 = alkuperäinen,
+//   0 = paikallaan, negatiivinen = takaperin); SCAN lisätään lukukohtaan (moduloitava kuin wavetable).
+//   Looppi koskee lukukohtaa (FORWARD kiertää, PING-PONG kääntää suunnan).
+//   (FREEZE, RESYNTH: tulossa; siihen asti soivat kuten STRETCH)
 // Äänet: 16 (24 paikkaa varastamisen häivytyksille), ENV 1 = VCA, ENV 2 = suodin.
 #include <algorithm>
 #include <array>
@@ -33,7 +41,8 @@ struct Params
     float keytrack = 1.0f;                    // 1 = kromaattinen, 0 = sama sävel kaikilla koskettimilla
     float start = 0.0f, end = 1.0f; bool reverse = false;
     int loopMode = lpOff; float loopStart = 0.25f, loopEnd = 0.75f, xfade = 0.1f;   // xfade: osuus loopin pituudesta
-    float scan = 0.0f;
+    float scan = 0.0f, speed = 1.0f, formant = 0.0f;
+    float grSize = 0.08f, grDensity = 30.0f, grSpray = 0.02f, grPitchRnd = 0.0f, grPanRnd = 0.0f, grReverse = 0.0f;   // s, 1/s, s, sentit, 0..1, 0..1
     int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
     Adsr env1 { 0.002f, 0.3f, 1.0f, 0.25f }, env2 { 0.005f, 0.4f, 0.0f, 0.3f };
     float level = 0.0f, pan = 0.0f, velAmp = 0.7f;   // dB, -1..1
@@ -111,6 +120,21 @@ struct Reader
 };
 
 // ---------------------------------------------------------------------------
+// rae: lähteen alkukohta, lukunopeus (näytteitä / ulostulonäyte, negatiivinen = takaperin), pituus ulostulonäytteinä
+struct Grain
+{
+    double src = 0.0, rate = 1.0; int len = 0, k = 0; float gL = 1.0f, gR = 1.0f; bool on = false;
+};
+// pieni satunnaislukugeneraattori (xorshift32): äänisäikeessä ei varata eikä lukita
+struct Rng
+{
+    uint32_t s = 0x9E3779B9u;
+    uint32_t next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
+    double uni() { return (next() >> 8) * (1.0 / 16777216.0); }
+    double bi() { return 2.0 * uni() - 1.0; }
+};
+
+// ---------------------------------------------------------------------------
 struct Ctx { const Params* p = nullptr; const Sample* s = nullptr; double fs = 48000.0; double bend = 0.0, modWheel = 0.0; };
 
 class Voice
@@ -120,6 +144,7 @@ public:
     {
         fs = sampleRate; idx = index;
         filt[0].prepare (fs, (uint32_t) (index * 2 + 1)); filt[1].prepare (fs, (uint32_t) (index * 2 + 2));
+        rng.s = 0x12345u + (uint32_t) index * 7919u;
         state = Off;
     }
     bool isOff() const { return state == Off; }
@@ -143,7 +168,10 @@ public:
             regA = std::min (a, b); regB = std::max (a, b);
             pos = p.reverse ? regB - 1.0 : regA;
             dir = p.reverse ? -1 : 1;
+            timePos = pos; tdir = 1;
         }
+        for (auto& g : grains) g.on = false;
+        nextGrain = 0.0; timeEnded = false;
         ctr = 0;
     }
     void release() { released = true; e1.gateOff(); e2.gateOff(); }
@@ -187,10 +215,14 @@ public:
                 filt[0].set (cut, p.reso, p.drive, p.luonne, 0.3); filt[1].set (cut, p.reso, p.drive, p.luonne, 0.3);
             }
             double l = 0, r = 0;
-            // --- CLASSIC (muut moottorit tulossa)
             bool ended = false;
-            if (dir > 0 ? pos >= regB : pos < regA) ended = true;
-            if (! ended)
+            if (p.mode != emClassic)
+            {
+                ended = renderGrains (p, s, rate, loop, lpA, lpB, l, r);
+            }
+            // --- CLASSIC
+            else if (dir > 0 ? pos >= regB : pos < regA) ended = true;
+            if (p.mode == emClassic && ! ended)
             {
                 reader.read (pos, rate, l, r);
                 if (xf > 0.0 && pos >= lpB - xf && pos < lpB)   // loopin sauma: ristihäivytys alun edeltävään kohtaan
@@ -217,10 +249,10 @@ public:
             }
             // reunan pehmennys: alku- ja loppuhäivytys 2 ms (ei naksua kesken aaltomuodon)
             const double edge = std::min ({ 1.0, (pos - regA) / (0.002 * s.rate) + 0.0, (regB - pos) / (0.002 * s.rate) });
-            const double eg = loop ? 1.0 : std::max (0.0, edge);
+            const double eg = (loop || p.mode != emClassic) ? 1.0 : std::max (0.0, edge);
             const double a1 = e1.tick(); e2.tick();
             if (state == Fading) { fadeG *= kFade; if (fadeG < 1e-4) { state = Off; break; } }
-            const double g = a1 * lvl * fadeG * (loop ? 1.0 : eg);
+            const double g = a1 * lvl * fadeG * eg;
             const double fl = filt[0].process ((float) (l * g)), fr = filt[1].process ((float) (r * g));
             L[i] += (float) (fl * gL); R[i] += (float) (fr * gR);
             if (ended || (e1.st == Env::Idle && ctr > 16)) { state = Off; break; }
@@ -228,6 +260,95 @@ public:
     }
 
 private:
+    // STRETCH ja GRAIN: yksi ulostulonäyte. Palauttaa true, kun ääni on loppunut (aika ohi eikä rakeita soi).
+    bool renderGrains (const Params& p, const Sample& s, double rate, bool loop, double lpA, double lpB, double& l, double& r)
+    {
+        const int len = s.length;
+        const double srcPerOut = s.rate / fs;
+        // --- uusi rae
+        if (nextGrain <= 0.0 && ! timeEnded)
+        {
+            double rp = timePos + (double) p.scan * len;
+            // lukukohta pysyy soittoalueella (kiertäen)
+            const double A = loop ? lpA : regA, B = loop ? lpB : regB, W = std::max (1.0, B - A);
+            if (rp >= B || rp < A) rp = A + std::fmod (std::fmod (rp - A, W) + W, W);
+            if (p.mode == emStretch || p.mode == emFreeze || p.mode == emResynth)
+            {
+                const int mi = s.markNear (rp);
+                if (mi >= 0)   // PSOLA
+                {
+                    const double Pa = std::max (8.0, s.periodAt (mi));
+                    const double F = std::exp2 (p.formant / 12.0);
+                    const double half = Pa / (F * srcPerOut);   // rakeen puolikas ulostulonäytteinä
+                    spawn (s.marks[(size_t) mi] - Pa, F * srcPerOut, (int) (2.0 * half), 1.0, 1.0);
+                    const double Tout = Pa / srcPerOut / std::max (1e-3, rate / srcPerOut);   // ulostulon jakso = lähteen jakso / sävelsuhde
+                    nextGrain += Tout;
+                    grainNorm = std::min (1.0, Tout / std::max (1.0, half));
+                }
+                else   // ei sävelkorkeutta: rakeinen venytys
+                {
+                    const int gl = (int) (0.06 * fs);
+                    spawn (rp, rate, gl, 1.0, 1.0);
+                    nextGrain += 0.5 * gl;
+                    grainNorm = 1.0;
+                }
+            }
+            else   // GRAIN
+            {
+                const double sz = std::clamp ((double) p.grSize, 0.003, 2.0) * fs;
+                const double dens = std::clamp ((double) p.grDensity, 0.5, 400.0);
+                const double src = rp + rng.bi() * p.grSpray * s.rate;
+                const double pr = std::exp2 (rng.bi() * p.grPitchRnd / 1200.0);
+                const bool rev = rng.uni() < p.grReverse;
+                const double pn = std::clamp (rng.bi() * p.grPanRnd, -1.0, 1.0);
+                const double gR0 = std::sin ((pn + 1.0) * kPi * 0.25) * 1.41421356, gL0 = std::cos ((pn + 1.0) * kPi * 0.25) * 1.41421356;
+                const double gr = rate * pr;
+                spawn (rev ? src + gr * sz : src, rev ? -gr : gr, (int) sz, gL0, gR0);
+                nextGrain += fs / dens * (0.75 + 0.5 * rng.uni());   // pieni ajoitushajonta: ei kampasuodinta
+                grainNorm = 1.0 / std::sqrt (std::max (1.0, dens * sz / fs * 0.5));
+            }
+        }
+        nextGrain -= 1.0;
+        // --- rakeiden summa (Hann-ikkuna)
+        double sl = 0, sr = 0; bool any = false;
+        Reader rd = reader; if (rd.interp == inHq) rd.interp = inNormal;   // rakeissa Hermite riittää (monta lukua näytettä kohden)
+        for (auto& g : grains)
+        {
+            if (! g.on) continue;
+            any = true;
+            const double x = (g.k + 0.5) / g.len;
+            const double w = 0.5 - 0.5 * std::cos (2.0 * kPi * x);
+            double a, b; rd.read (g.src + g.k * g.rate, g.rate, a, b);
+            sl += a * w * g.gL; sr += b * w * g.gR;
+            if (++g.k >= g.len) g.on = false;
+        }
+        l = sl * grainNorm; r = sr * grainNorm;
+        // --- aika etenee
+        timePos += tdir * p.speed * srcPerOut;
+        if (loop)
+        {
+            const double W = lpB - lpA;
+            if (p.loopMode == lpPingPong)
+            {
+                if (timePos >= lpB) { timePos = 2.0 * lpB - timePos; tdir = -tdir; }
+                else if (timePos < lpA) { timePos = 2.0 * lpA - timePos; tdir = -tdir; }
+            }
+            else if (W > 1.0)
+            {
+                if (timePos >= lpB) timePos -= W;
+                else if (timePos < lpA) timePos += W;
+            }
+        }
+        else if (timePos >= regB || timePos < regA - 1.0) timeEnded = true;
+        return timeEnded && ! any;
+    }
+    void spawn (double src, double rt, int len, double gL, double gR)
+    {
+        if (len < 2) return;
+        for (auto& g : grains)
+            if (! g.on) { g.on = true; g.src = src; g.rate = rt; g.len = len; g.k = 0; g.gL = (float) gL; g.gR = (float) gR; return; }
+    }
+
     double fs = 48000.0; int idx = 0;
     enum State { Off, On, Fading } state = Off;
     int curNote = 60; float velocity = 1.0f; bool released = false; long startedAt = 0;
@@ -236,6 +357,10 @@ private:
     Reader reader;
     double pos = 0.0, regA = 0.0, regB = 0.0, fadeG = 1.0;
     int dir = 1; unsigned ctr = 0;
+    // STRETCH / GRAIN
+    std::array<Grain, 48> grains {};
+    double timePos = 0.0, nextGrain = 0.0, grainNorm = 1.0; int tdir = 1; bool timeEnded = false;
+    Rng rng;
 };
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,57 @@ int main()
     auto z = play (e, 69, 1.0, fs);
     double zp = 0; for (auto v : z) zp = std::max (zp, (double) std::abs (v));
     check (zp > 0.05, "CLASSIC: soitto oktaavin ylös");
+    // --- STRETCH (PSOLA): sävel ylös oktaavi, kesto ennallaan; SPEED 0,5 = kaksi kertaa pidempi; FORMANT
+    auto pitchOf = [&] (const std::vector<float>& x, double t0)
+    {
+        const int a = (int) (t0 * fs), w = 2048; double best = -1; int bl = 0;
+        for (int lag = 40; lag < 600; ++lag)
+        {
+            double xy = 0, xx = 0, yy = 0;
+            for (int i = 0; i < w; ++i) { const double u = x[(size_t) (a + i)], v = x[(size_t) (a + i + lag)]; xy += u * v; xx += u * u; yy += v * v; }
+            const double c = xy / std::sqrt (xx * yy + 1e-20);
+            if (c > best) { best = c; bl = lag; }
+        }
+        return fs / bl;
+    };
+    auto endOf = [&] (const std::vector<float>& x) { double pk = 0; for (auto v : x) pk = std::max (pk, (double) std::abs (v)); size_t last = 0; for (size_t i = 0; i < x.size(); ++i) if (std::abs (x[i]) > 0.01 * pk) last = i; return last / fs; };
+    auto centroid = [&] (const std::vector<float>& x, double t0)
+    {
+        const int a = (int) (t0 * fs), N = 4096; double sw = 0, sf = 0;
+        for (int k = 1; k < N / 2; k += 2)
+        {
+            double re = 0, im = 0;
+            for (int i = 0; i < N; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N); re += x[(size_t) (a + i)] * w * std::cos (2 * tk::kPi * k * i / N); im -= x[(size_t) (a + i)] * w * std::sin (2 * tk::kPi * k * i / N); }
+            const double m = re * re + im * im; sw += m; sf += m * k * fs / N;
+        }
+        return sf / sw;
+    };
+    {
+        auto st = violinish (44100.0, 2.0, off);
+        check (st->marks.size() > 400, "STRETCH: perusjaksojen merkit " + std::to_string (st->marks.size()) + " (odotus noin 440)");
+        tk::Engine e2; e2.prepare (fs); e2.setSample (st.get());
+        tk::Params q; q.mode = tk::emStretch; q.cutoff = 20000.0f; q.env1.r = 0.01f; e2.setParams (q);
+        auto a = play (e2, 69, 3.0, fs);   // A4 = oktaavi ylös
+        const double f1 = pitchOf (a, 0.5), d1 = endOf (a);
+        q.speed = 0.5f; e2.setParams (q);
+        auto b = play (e2, 57, 5.0, fs);
+        const double d2 = endOf (b), f2 = pitchOf (b, 1.0);
+        bool fin = true; for (auto v : a) fin &= std::isfinite (v);
+        check (fin && std::abs (f1 - 440.0) < 8.0 && std::abs (d1 - 2.0) < 0.15, "STRETCH +12 st: sävel " + std::to_string (f1) + " Hz, kesto " + std::to_string (d1) + " s (sample 2 s)");
+        check (std::abs (d2 - 4.0) < 0.2 && std::abs (f2 - 220.0) < 5.0, "STRETCH SPEED 50 %: kesto " + std::to_string (d2) + " s, sävel " + std::to_string (f2) + " Hz");
+        q.speed = 1.0f; e2.setParams (q);
+        auto c0 = play (e2, 57, 1.0, fs);
+        q.formant = 7.0f; e2.setParams (q);
+        auto c1 = play (e2, 57, 1.0, fs);
+        const double k0 = centroid (c0, 0.3), k1 = centroid (c1, 0.3), p1 = pitchOf (c1, 0.3);
+        check (k1 > 1.25 * k0 && std::abs (p1 - 220.0) < 5.0, "FORMANT +7 st: painopiste " + std::to_string (k0) + " -> " + std::to_string (k1) + " Hz, sävel pysyy " + std::to_string (p1) + " Hz");
+        // GRAIN: SPEED 0 pitää paikallaan, ääni jatkuu (sample 2 s), rajallinen
+        q.mode = tk::emGrain; q.formant = 0.0f; q.speed = 0.0f; q.scan = 0.4f; q.grDensity = 40.0f; q.grSize = 0.1f; q.grSpray = 0.05f; q.grPanRnd = 0.5f; e2.setParams (q);
+        auto g = play (e2, 57, 3.0, fs);
+        double late = 0, pk = 0; bool gf = true;
+        for (size_t i = 0; i < g.size(); ++i) { gf &= std::isfinite (g[i]); pk = std::max (pk, (double) std::abs (g[i])); if (i > (size_t) (2.5 * fs)) late = std::max (late, (double) std::abs (g[i])); }
+        check (gf && late > 0.2 * pk && pk < 2.0, "GRAIN: SPEED 0 soi 2,5 s:n jälkeen (" + std::to_string (late / pk) + "), huippu " + std::to_string (pk));
+    }
     std::printf ("%d virhettä\n", fails);
     return fails;
 }
