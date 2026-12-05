@@ -1,0 +1,303 @@
+#pragma once
+// Taikina — luova sampleri (ei JUCEa, C++17).
+//
+// Ääni: SAMPLE -> MOOTTORI -> SUODIN -> VCA -> (efektit globaalisti)
+// Moottorit (yhteinen lukupää Reader, moottorikohtainen tila äänessä):
+//   CLASSIC  uudelleensamplaus (NORMAL Hermite / HQ sinc / VINTAGE), alku ja loppu, käänteinen, looppi
+//            (eteen tai edestakaisin, ristihäivytys loopin saumassa)
+//   (STRETCH, GRAIN, FREEZE, RESYNTH: tulossa; siihen asti soivat kuten CLASSIC)
+// Äänet: 16 (24 paikkaa varastamisen häivytyksille), ENV 1 = VCA, ENV 2 = suodin.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include "Sample.h"
+#include "Suotimet.h"   // kirjasto: kaikki suotimet yhden valitsimen takana
+#include "Sampler.h"    // kirjasto: ksamp::SincTable (HQ-interpolointi)
+
+namespace tk
+{
+enum EngineMode { emClassic = 0, emStretch, emGrain, emFreeze, emResynth, emCount };
+enum Interp { inNormal = 0, inHq, inVintage, inCount };
+enum LoopMode { lpOff = 0, lpForward, lpPingPong, lpCount };
+
+struct Adsr { float a = 0.002f, d = 0.3f, s = 1.0f, r = 0.25f; };   // sekunteja, s = taso 0..1
+
+struct Params
+{
+    int mode = emClassic, interp = inHq;
+    float tune = 0.0f, fine = 0.0f;           // puolisävelet, sentit
+    bool autoRoot = true; int root = 60;      // AUTO: tunnistettu sävel, muuten ROOT
+    float keytrack = 1.0f;                    // 1 = kromaattinen, 0 = sama sävel kaikilla koskettimilla
+    float start = 0.0f, end = 1.0f; bool reverse = false;
+    int loopMode = lpOff; float loopStart = 0.25f, loopEnd = 0.75f, xfade = 0.1f;   // xfade: osuus loopin pituudesta
+    float scan = 0.0f;
+    int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
+    Adsr env1 { 0.002f, 0.3f, 1.0f, 0.25f }, env2 { 0.005f, 0.4f, 0.0f, 0.3f };
+    float level = 0.0f, pan = 0.0f, velAmp = 0.7f;   // dB, -1..1
+    int polyphony = 16;
+};
+
+// ---------------------------------------------------------------------------
+// ADSR (eksponentiaaliset vaiheet, attack lineaarinen)
+struct Env
+{
+    enum Stage { Idle, Attack, Decay, Sustain, Release };
+    Stage st = Idle; double v = 0.0;
+    double aInc = 1, dK = 0, rK = 0, sus = 1;
+    void set (const Adsr& p, double fs)
+    {
+        aInc = 1.0 / std::max (1.0, p.a * fs);
+        dK = std::exp (-4.6 / std::max (1.0, p.d * fs));
+        rK = std::exp (-4.6 / std::max (1.0, p.r * fs));
+        sus = std::clamp ((double) p.s, 0.0, 1.0);
+    }
+    void gateOn() { st = Attack; }
+    void gateOff() { if (st != Idle) st = Release; }
+    double tick()
+    {
+        switch (st)
+        {
+            case Attack: v += aInc; if (v >= 1.0) { v = 1.0; st = Decay; } break;
+            case Decay: v = sus + (v - sus) * dK; if (std::abs (v - sus) < 1e-4) { v = sus; st = Sustain; } break;
+            case Sustain: v = sus; break;
+            case Release: v *= rK; if (v < 1e-5) { v = 0.0; st = Idle; } break;
+            default: break;
+        }
+        return v;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Lukupää: interpoloitu luku samplesta (näyte-indeksi double)
+struct Reader
+{
+    const Sample* s = nullptr;
+    int interp = inHq;
+    void read (double pos, double rate, double& l, double& r) const
+    {
+        const int i = (int) std::floor (pos); const double f = pos - i;
+        switch (interp)
+        {
+            case inVintage: l = s->at (0, i); r = s->at (1, i); break;
+            case inHq: sinc (i, f, rate, l, r); break;
+            default: l = herm (0, i, f); r = herm (1, i, f); break;
+        }
+    }
+    double herm (int c, int i, double f) const
+    {
+        const double y0 = s->at (c, i - 1), y1 = s->at (c, i), y2 = s->at (c, i + 1), y3 = s->at (c, i + 2);
+        const double c1 = 0.5 * (y2 - y0), c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3, c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + y1;
+    }
+    // ikkunoitu sinc; rajataajuus seuraa siirtoa ylös (ei laskostumista), enintään 3 oktaavia
+    void sinc (int i, double f, double rate, double& l, double& r) const
+    {
+        const auto& T = ksamp::SincTable::get();
+        const double fc = std::max (1.0 / 8.0, std::min (1.0, 1.0 / std::max (1e-6, std::abs (rate))));
+        const int half = (int) std::ceil (ksamp::SincTable::H / fc);
+        double sl = 0, sr = 0, sw = 0;
+        for (int k = -half + 1; k <= half; ++k)
+        {
+            const double w = T.at (std::abs ((double) k - f) * fc);
+            if (w == 0.0) continue;
+            sw += w; sl += w * s->at (0, i + k); sr += w * s->at (1, i + k);
+        }
+        const double n = sw != 0.0 ? 1.0 / sw : 0.0;
+        l = sl * n; r = sr * n;
+    }
+};
+
+// ---------------------------------------------------------------------------
+struct Ctx { const Params* p = nullptr; const Sample* s = nullptr; double fs = 48000.0; double bend = 0.0, modWheel = 0.0; };
+
+class Voice
+{
+public:
+    void prepare (double sampleRate, int index)
+    {
+        fs = sampleRate; idx = index;
+        filt[0].prepare (fs, (uint32_t) (index * 2 + 1)); filt[1].prepare (fs, (uint32_t) (index * 2 + 2));
+        state = Off;
+    }
+    bool isOff() const { return state == Off; }
+    bool isHeld() const { return state == On && ! released; }
+    int note() const { return curNote; }
+    long age() const { return startedAt; }
+    double level() const { return e1.v; }
+    bool sustained = false;
+
+    void start (int n, float vel, long stamp, const Ctx& c)
+    {
+        const Params& p = *c.p;
+        curNote = n; velocity = vel; released = false; sustained = false; startedAt = stamp;
+        state = On; fadeG = 1.0; dir = 1;
+        e1.gateOn(); e2.gateOn(); e1.v = 0.0; e2.v = 0.0;
+        filt[0].reset(); filt[1].reset();
+        if (c.s != nullptr && c.s->length > 0)
+        {
+            const int len = c.s->length;
+            const double a = std::clamp ((double) p.start, 0.0, 1.0) * len, b = std::clamp ((double) p.end, 0.0, 1.0) * len;
+            regA = std::min (a, b); regB = std::max (a, b);
+            pos = p.reverse ? regB - 1.0 : regA;
+            dir = p.reverse ? -1 : 1;
+        }
+        ctr = 0;
+    }
+    void release() { released = true; e1.gateOff(); e2.gateOff(); }
+    void steal() { if (state == On) state = Fading; }
+    void kill() { state = Off; e1 = {}; e2 = {}; }
+
+    void render (float* L, float* R, int n, const Ctx& c)
+    {
+        if (state == Off || c.s == nullptr || c.s->length <= 0) { if (state != Off && (c.s == nullptr || c.s->length <= 0)) state = Off; return; }
+        const Params& p = *c.p;
+        const Sample& s = *c.s;
+        reader.s = &s; reader.interp = p.interp;
+        e1.set (p.env1, fs); e2.set (p.env2, fs);
+        const int ft = p.filterType;
+        filt[0].setType (ft); filt[1].setType (ft);
+        const double rootN = p.autoRoot ? (double) s.rootNote : (double) p.root;
+        const double st = p.keytrack * (curNote - rootN) + p.tune + 0.01 * p.fine + c.bend;
+        const double rate = std::exp2 (st / 12.0) * s.rate / fs;
+        const double velA = 1.0 - p.velAmp * (1.0 - velocity);
+        const double lvl = std::pow (10.0, p.level / 20.0) * velA;
+        const double pan = std::clamp ((double) p.pan, -1.0, 1.0);
+        const double gL = std::cos ((pan + 1.0) * kPi * 0.25) * 1.41421356, gR = std::sin ((pan + 1.0) * kPi * 0.25) * 1.41421356;
+        const double kFade = std::exp (-1.0 / (0.004 * fs));
+        // looppi
+        const int len = s.length;
+        double lpA = std::clamp ((double) p.loopStart, 0.0, 1.0) * len, lpB = std::clamp ((double) p.loopEnd, 0.0, 1.0) * len;
+        if (lpA > lpB) std::swap (lpA, lpB);
+        lpA = std::max (lpA, regA); lpB = std::min (lpB, regB);
+        const bool loop = p.loopMode != lpOff && lpB - lpA >= 16.0;
+        const double lpLen = lpB - lpA;
+        const double xf = loop && p.loopMode == lpForward ? std::clamp ((double) p.xfade, 0.0, 0.5) * lpLen : 0.0;
+
+        for (int i = 0; i < n; ++i)
+        {
+            if ((ctr++ & 15) == 0)   // ohjausnopeus: suodin
+            {
+                const double env2 = e2.v;
+                const double fk = std::exp2 ((curNote - 60) / 12.0 * p.fkey);
+                const double fv = std::exp2 (p.fvel * 4.0 * (velocity - 0.75));
+                const double cut = std::clamp (p.cutoff * fk * fv * std::exp2 (p.fenv * 10.0 * env2), 16.0, 0.45 * fs);
+                filt[0].set (cut, p.reso, p.drive, p.luonne, 0.3); filt[1].set (cut, p.reso, p.drive, p.luonne, 0.3);
+            }
+            double l = 0, r = 0;
+            // --- CLASSIC (muut moottorit tulossa)
+            bool ended = false;
+            if (dir > 0 ? pos >= regB : pos < regA) ended = true;
+            if (! ended)
+            {
+                reader.read (pos, rate, l, r);
+                if (xf > 0.0 && pos >= lpB - xf && pos < lpB)   // loopin sauma: ristihäivytys alun edeltävään kohtaan
+                {
+                    const double t = (pos - (lpB - xf)) / xf;
+                    double l2, r2; reader.read (pos - lpLen, rate, l2, r2);
+                    const double ga = std::cos (t * kPi * 0.5), gb = std::sin (t * kPi * 0.5);
+                    l = l * ga + l2 * gb; r = r * ga + r2 * gb;
+                }
+                pos += dir * rate;
+                if (loop)
+                {
+                    if (p.loopMode == lpForward)
+                    {
+                        if (dir > 0 && pos >= lpB) pos -= lpLen;
+                        else if (dir < 0 && pos < lpA) pos += lpLen;
+                    }
+                    else   // edestakaisin
+                    {
+                        if (dir > 0 && pos >= lpB) { pos = 2.0 * lpB - pos; dir = -1; }
+                        else if (dir < 0 && pos < lpA) { pos = 2.0 * lpA - pos; dir = 1; }
+                    }
+                }
+            }
+            // reunan pehmennys: alku- ja loppuhäivytys 2 ms (ei naksua kesken aaltomuodon)
+            const double edge = std::min ({ 1.0, (pos - regA) / (0.002 * s.rate) + 0.0, (regB - pos) / (0.002 * s.rate) });
+            const double eg = loop ? 1.0 : std::max (0.0, edge);
+            const double a1 = e1.tick(); e2.tick();
+            if (state == Fading) { fadeG *= kFade; if (fadeG < 1e-4) { state = Off; break; } }
+            const double g = a1 * lvl * fadeG * (loop ? 1.0 : eg);
+            const double fl = filt[0].process ((float) (l * g)), fr = filt[1].process ((float) (r * g));
+            L[i] += (float) (fl * gL); R[i] += (float) (fr * gR);
+            if (ended || (e1.st == Env::Idle && ctr > 16)) { state = Off; break; }
+        }
+    }
+
+private:
+    double fs = 48000.0; int idx = 0;
+    enum State { Off, On, Fading } state = Off;
+    int curNote = 60; float velocity = 1.0f; bool released = false; long startedAt = 0;
+    Env e1, e2;
+    kh::Suodin filt[2];
+    Reader reader;
+    double pos = 0.0, regA = 0.0, regB = 0.0, fadeG = 1.0;
+    int dir = 1; unsigned ctr = 0;
+};
+
+// ---------------------------------------------------------------------------
+class Engine
+{
+public:
+    static constexpr int kVoices = 24;
+    void prepare (double sampleRate)
+    {
+        fs = sampleRate;
+        for (int i = 0; i < kVoices; ++i) voices[(size_t) i].prepare (fs, i);
+        (void) ksamp::SincTable::get();
+    }
+    void setParams (const Params& p) { params = p; }
+    void setSample (const Sample* s) { sample = s; }
+    const Sample* getSample() const { return sample; }
+
+    void noteOn (int note, float vel)
+    {
+        Ctx c = ctx();
+        // sama nuotti soimassa: vanha häivytetään
+        for (auto& v : voices) if (! v.isOff() && v.note() == note && v.isHeld()) v.steal();
+        int active = 0; for (auto& v : voices) if (! v.isOff()) ++active;
+        if (active >= std::clamp (params.polyphony, 1, 16))   // varastetaan vanhin
+        {
+            Voice* old = nullptr;
+            for (auto& v : voices) if (! v.isOff() && (old == nullptr || v.age() < old->age())) old = &v;
+            if (old) old->steal();
+        }
+        for (auto& v : voices) if (v.isOff()) { v.start (note, vel, ++stamp, c); return; }
+        Voice* old = &voices[0];
+        for (auto& v : voices) if (v.age() < old->age()) old = &v;
+        old->kill(); old->start (note, vel, ++stamp, c);
+    }
+    void noteOff (int note)
+    {
+        for (auto& v : voices)
+            if (! v.isOff() && v.note() == note && v.isHeld()) { if (sustainOn) v.sustained = true; else v.release(); }
+    }
+    void sustainPedal (bool on)
+    {
+        sustainOn = on;
+        if (! on) for (auto& v : voices) if (v.sustained) { v.sustained = false; v.release(); }
+    }
+    void pitchBend (double v) { bend = v * 2.0; }
+    void modWheel (double v) { mw = v; }
+    void allNotesOff (bool hard) { for (auto& v : voices) { if (hard) v.kill(); else v.release(); } }
+    int activeVoices() const { int a = 0; for (auto& v : voices) a += v.isOff() ? 0 : 1; return a; }
+
+    void render (float* L, float* R, int n)
+    {
+        const Ctx c = ctx();
+        for (auto& v : voices) v.render (L, R, n, c);
+    }
+
+private:
+    Ctx ctx() const { Ctx c; c.p = &params; c.s = sample; c.fs = fs; c.bend = bend; c.modWheel = mw; return c; }
+    std::array<Voice, kVoices> voices;
+    Params params;
+    const Sample* sample = nullptr;
+    double fs = 48000.0, bend = 0.0, mw = 0.0;
+    long stamp = 0;
+    bool sustainOn = false;
+};
+} // namespace tk

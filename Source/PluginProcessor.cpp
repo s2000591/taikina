@@ -1,0 +1,183 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+static juce::PropertiesFile::Options settingsOptions()
+{
+    juce::PropertiesFile::Options o;
+    o.applicationName = "Taikina"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support"; o.folderName = "Taikina";
+    return o;
+}
+
+TaikinaProcessor::TaikinaProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMS", tk::createLayout()),
+      engine (std::make_unique<tk::Engine>())
+{
+    for (const auto& d : tk::defs()) raw.push_back (apvts.getRawParameterValue (d.id));
+    formats.registerBasicFormats();
+    juce::PropertiesFile pf (settingsOptions());
+    themeIdx = pf.getIntValue ("theme", 0);
+    startTimer (100);
+}
+TaikinaProcessor::~TaikinaProcessor() { stopTimer(); }
+
+void TaikinaProcessor::setTheme (int t)
+{
+    themeIdx = juce::jlimit (0, kh::ui::numThemes() - 1, t);
+    juce::PropertiesFile pf (settingsOptions());
+    pf.setValue ("theme", themeIdx); pf.saveIfNeeded();
+}
+
+bool TaikinaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+void TaikinaProcessor::prepareToPlay (double sampleRate, int)
+{
+    engine->setParams (readParams());
+    engine->prepare (sampleRate);
+    safety.prepare (sampleRate);
+    prepared = true;
+}
+
+tk::Params TaikinaProcessor::readParams() const
+{
+    tk::Params p;
+    const auto& d = tk::defs();
+    for (size_t i = 0; i < d.size(); ++i) d[i].set (p, raw[i]->load());
+    return p;
+}
+tk::FlattenOpts TaikinaProcessor::flattenOpts() const
+{
+    tk::FlattenOpts o;
+    o.on = apvts.getRawParameterValue ("flatOn")->load() > 0.5f;
+    o.amount = apvts.getRawParameterValue ("flatAmt")->load();
+    o.keepAttackMs = apvts.getRawParameterValue ("flatAtk")->load();
+    return o;
+}
+
+void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    buffer.clear();
+    if (! prepared || buffer.getNumChannels() < 2) return;
+    if (auto* s = pending.load(); s != active) { active = s; engine->setSample (s); }
+    engine->setParams (readParams());
+    float* L = buffer.getWritePointer (0);
+    float* R = buffer.getWritePointer (1);
+    const int total = buffer.getNumSamples();
+    int cursor = 0;
+    for (const auto meta : midi)
+    {
+        const int at = juce::jlimit (0, total, meta.samplePosition);
+        if (at > cursor) { engine->render (L + cursor, R + cursor, at - cursor); cursor = at; }
+        const auto m = meta.getMessage();
+        if (m.isNoteOn()) engine->noteOn (m.getNoteNumber(), m.getFloatVelocity());
+        else if (m.isNoteOff()) engine->noteOff (m.getNoteNumber());
+        else if (m.isPitchWheel()) engine->pitchBend ((m.getPitchWheelValue() - 8192) / 8192.0);
+        else if (m.isControllerOfType (1)) engine->modWheel (m.getControllerValue() / 127.0);
+        else if (m.isSustainPedalOn()) engine->sustainPedal (true);
+        else if (m.isSustainPedalOff()) engine->sustainPedal (false);
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) engine->allNotesOff (m.isAllSoundOff());
+    }
+    if (cursor < total) engine->render (L + cursor, R + cursor, total - cursor);
+    voicesLit.store (engine->activeVoices());
+    safety.process (L, R, total);   // kuulon turvaketju: aina viimeisenä
+}
+
+// ---------------------------------------------------------------------------
+bool TaikinaProcessor::loadSample (const juce::File& f)
+{
+    std::unique_ptr<juce::AudioFormatReader> rd (formats.createReaderFor (f));
+    if (rd == nullptr) { lastError = "CANNOT READ " + f.getFileName(); return false; }
+    const auto maxLen = (juce::int64) (rd->sampleRate * 600.0);   // enintään 10 min
+    const int n = (int) juce::jmin (rd->lengthInSamples, maxLen);
+    if (n <= 0) { lastError = "EMPTY FILE"; return false; }
+    juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), n);
+    rd->read (&b, 0, n, 0, true, b.getNumChannels() > 1);
+    std::vector<float> L (b.getReadPointer (0), b.getReadPointer (0) + n);
+    std::vector<float> R = b.getNumChannels() > 1 ? std::vector<float> (b.getReadPointer (1), b.getReadPointer (1) + n) : L;
+    samplePath = f;
+    return loadSampleData (std::move (L), std::move (R), b.getNumChannels(), rd->sampleRate, f.getFileNameWithoutExtension());
+}
+
+bool TaikinaProcessor::loadSampleData (std::vector<float> L, std::vector<float> R, int channels, double rate, const juce::String& name)
+{
+    origL = std::move (L); origR = std::move (R); origCh = channels; origRate = rate; origName = name; origRootHz = -1.0;
+    builtWith = flattenOpts();
+    auto s = tk::build (origL, origR, origCh, origRate, name.toStdString(), builtWith, -1.0);
+    origRootHz = s->rootHz;
+    publish (s);
+    lastError.clear();
+    return true;
+}
+
+void TaikinaProcessor::publish (std::shared_ptr<tk::Sample> s)
+{
+    if (published) keep.push_back (published);
+    while (keep.size() > 3) keep.pop_front();   // äänisäie vaihtaa seuraavassa lohkossa: kolme vanhaa riittää varmasti
+    published = std::move (s);
+    pending.store (published.get());
+    sampleVersion.fetch_add (1);
+}
+
+void TaikinaProcessor::rebuildNow()
+{
+    if (origL.empty()) return;
+    builtWith = flattenOpts();
+    publish (tk::build (origL, origR, origCh, origRate, origName.toStdString(), builtWith, origRootHz));
+}
+
+void TaikinaProcessor::timerCallback()
+{
+    // FLATTEN-säätimet: rakennetaan uudelleen, kun arvo on pysynyt 250 ms (vedettäessä ei joka liikkeellä)
+    const auto o = flattenOpts();
+    const bool changed = o.on != builtWith.on || (o.on && (std::abs (o.amount - builtWith.amount) > 1e-4 || std::abs (o.keepAttackMs - builtWith.keepAttackMs) > 0.01));
+    const auto now = juce::Time::getMillisecondCounter();
+    if (! changed) { flatChangedAt = 0; return; }
+    if (flatChangedAt == 0) { flatChangedAt = now; return; }
+    if (now - flatChangedAt >= 250) { flatChangedAt = 0; rebuildNow(); }
+}
+
+juce::String TaikinaProcessor::autoLoop()
+{
+    if (! published) return "NO SAMPLE";
+    const auto& s = *published;
+    const float a = apvts.getRawParameterValue ("loopStart")->load(), b = apvts.getRawParameterValue ("loopEnd")->load();
+    const auto lp = tk::findLoop (s, (int) (std::min (a, b) * s.length), (int) (std::max (a, b) * s.length));
+    auto setP = [this] (const char* id, float v) { if (auto* p = apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    setP ("loopStart", (float) lp.start / (float) s.length);
+    setP ("loopEnd", (float) lp.end / (float) s.length);
+    if (apvts.getRawParameterValue ("loopMode")->load() < 0.5f) setP ("loopMode", 1.0f);
+    const double ms = (lp.end - lp.start) * 1000.0 / s.rate;
+    return "AUTO LOOP: " + juce::String (ms, 1) + " ms, match " + juce::String (juce::roundToInt (juce::jmax (0.0, lp.score) * 100.0)) + " %"
+         + (s.rootHz > 20.0 ? "  (" + juce::String (juce::roundToInt ((lp.end - lp.start) * s.rootHz / s.rate)) + " periods)" : juce::String());
+}
+
+// ---------------------------------------------------------------------------
+juce::AudioProcessorEditor* TaikinaProcessor::createEditor() { return new TaikinaEditor (*this); }
+
+void TaikinaProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    state.setProperty ("samplePath", samplePath.getFullPathName(), nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
+}
+
+void TaikinaProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            apvts.replaceState (tree);
+            const juce::File f (tree.getProperty ("samplePath", "").toString());
+            if (f.existsAsFile()) loadSample (f);
+            else if (f.getFullPathName().isNotEmpty()) lastError = "SAMPLE NOT FOUND: " + f.getFullPathName();
+        }
+}
+
+#ifndef TK_NO_PLUGIN_ENTRY
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new TaikinaProcessor(); }
+#endif

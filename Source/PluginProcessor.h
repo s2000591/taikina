@@ -1,0 +1,79 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <vector>
+#include "Engine.h"
+#include "Params.h"
+#include "SafetyChain.h"
+
+class TaikinaProcessor : public juce::AudioProcessor, private juce::Timer
+{
+public:
+    TaikinaProcessor();
+    ~TaikinaProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "Taikina"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 20.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "Taikina"; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    // --- sample (viestisäie)
+    bool loadSample (const juce::File& f);              // lukee tiedoston ja rakentaa soitettavan version
+    bool loadSampleData (std::vector<float> L, std::vector<float> R, int channels, double rate, const juce::String& name);   // testit
+    juce::String lastError;
+    std::shared_ptr<const tk::Sample> currentSample() const { return published; }
+    juce::File samplePath;
+    juce::String autoLoop();                            // AUTO LOOP: hakee saumattomat kohdat ja asettaa LOOP START / END
+    void rebuildNow();                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
+    std::atomic<int> sampleVersion { 0 };               // kasvaa, kun sample vaihtuu (käyttöliittymä)
+    std::atomic<int> voicesLit { 0 };
+
+    // asetukset (koneen omat): teema
+    int theme() const { return themeIdx; }
+    void setTheme (int t);
+
+    juce::AudioProcessorValueTreeState apvts;
+
+private:
+    void timerCallback() override;
+    tk::Params readParams() const;
+    tk::FlattenOpts flattenOpts() const;
+    void publish (std::shared_ptr<tk::Sample> s);
+
+    std::unique_ptr<tk::Engine> engine;
+    std::vector<std::atomic<float>*> raw;
+    kh::SafetyChain safety;
+    bool prepared = false;
+
+    // alkuperäinen sample (FLATTENin pohja) ja julkaistu (soitettava)
+    std::vector<float> origL, origR; int origCh = 1; double origRate = 48000.0; double origRootHz = -1.0; juce::String origName;
+    std::shared_ptr<tk::Sample> published;
+    std::deque<std::shared_ptr<tk::Sample>> keep;        // vanhat säilyvät hetken (äänisäie voi vielä lukea)
+    std::atomic<const tk::Sample*> pending { nullptr };
+    const tk::Sample* active = nullptr;                  // äänisäikeen oma
+    tk::FlattenOpts builtWith;
+    juce::uint32 flatChangedAt = 0;
+    int themeIdx = 0;
+    juce::AudioFormatManager formats;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaikinaProcessor)
+};

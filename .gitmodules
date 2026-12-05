@@ -1,0 +1,3 @@
+[submodule "lib/kirjasto"]
+	path = lib/kirjasto
+	url = https://github.com/s2000591/kirjasto

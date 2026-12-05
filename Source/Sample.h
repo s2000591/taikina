@@ -1,0 +1,167 @@
+#pragma once
+// Taikina: samplen data ja latausvaiheen käsittely (ei JUCEa, C++17).
+//
+// Sample on muuttumaton, kun se on julkaistu äänisäikeelle: kaikki raskas (verhon poisto, analyysi, loopin haku)
+// tehdään viestisäikeessä tai taustasäikeessä uuteen Sample-olioon, joka vaihdetaan osoittimella.
+//
+//   alkuperäinen (orig)  ->  FLATTEN (valinnainen)  ->  soitettava (ch)
+//
+// FLATTEN poistaa samplen oman voimakkuusverhon: RMS-verho (ikkuna vähintään 4 perusjaksoa, vähintään 20 ms),
+// pehmennetään molempiin suuntiin, signaali jaetaan sillä. AMOUNT 0..1 (gain^amount), KEEP ATTACK säilyttää alun
+// (ms, 20 ms:n liukuma), vahvistus enintään +30 dB (hiljaisuutta ei nosteta kohinaksi; alle -60 dB:n kohdat
+// eivät nouse). Lopuksi RMS palautetaan alkuperäiseksi, joten taso ei hyppää kytkettäessä.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include "Sampler.h"   // kirjasto: ksamp::analyze (sävelkorkeus)
+
+namespace tk
+{
+constexpr double kPi = 3.14159265358979323846;
+
+struct Sample
+{
+    std::vector<float> ch[2];      // soitettava (FLATTEN tehty, jos päällä); mono: ch[1] = ch[0]
+    int length = 0, channels = 1;
+    double rate = 48000.0;
+    double rootHz = 0.0;           // tunnistettu perussävel (0 = ei sävelkorkeutta)
+    float rootNote = 60.0f;        // tunnistettu nuotti (desimaalina, sentit mukana)
+    float peak = 0.0f;
+    std::string name;
+    // aaltomuodon kuva (käyttöliittymä): huiput 1024 palassa
+    std::vector<float> overview;
+    float at (int c, int i) const { return (i < 0 || i >= length) ? 0.0f : ch[c][(size_t) i]; }
+};
+
+struct FlattenOpts { bool on = false; double amount = 1.0, keepAttackMs = 0.0; };
+
+// RMS-verho näytteittäin (mono), ikkuna w näytettä, pehmennys molempiin suuntiin
+inline std::vector<float> rmsEnvelope (const std::vector<float>& L, const std::vector<float>& R, int n, int w)
+{
+    std::vector<double> sq ((size_t) n + 1, 0.0);
+    for (int i = 0; i < n; ++i) { const double m = 0.5 * ((double) L[(size_t) i] + (double) R[(size_t) i]); sq[(size_t) i + 1] = sq[(size_t) i] + m * m; }
+    std::vector<float> e ((size_t) n);
+    const int h = std::max (1, w / 2);
+    for (int i = 0; i < n; ++i)
+    {
+        const int a = std::max (0, i - h), b = std::min (n, i + h);
+        e[(size_t) i] = (float) std::sqrt (std::max (0.0, (sq[(size_t) b] - sq[(size_t) a]) / std::max (1, b - a)));
+    }
+    // kaksisuuntainen yksinapainen pehmennys (ei vaihesiirtoa)
+    const double a = std::exp (-1.0 / std::max (1.0, 0.5 * w));
+    double y = e.empty() ? 0.0 : e[0];
+    for (int i = 0; i < n; ++i) { y = e[(size_t) i] + a * (y - e[(size_t) i]); e[(size_t) i] = (float) y; }
+    for (int i = n - 1; i >= 0; --i) { y = e[(size_t) i] + a * (y - e[(size_t) i]); e[(size_t) i] = (float) y; }
+    return e;
+}
+
+inline void flatten (std::vector<float>& L, std::vector<float>& R, int n, double rate, double rootHz, const FlattenOpts& o)
+{
+    if (! o.on || n < 16 || o.amount <= 0.0) return;
+    const double period = rootHz > 20.0 ? rate / rootHz : 0.0;
+    const int w = (int) std::max (0.02 * rate, 4.0 * period);
+    const auto env = rmsEnvelope (L, R, n, w);
+    double e0 = 0; for (int i = 0; i < n; ++i) e0 += (double) L[(size_t) i] * L[(size_t) i] + (double) R[(size_t) i] * R[(size_t) i];
+    const double rms0 = std::sqrt (e0 / (2.0 * n));
+    float pk = 0; for (auto v : env) pk = std::max (pk, v);
+    if (pk <= 1e-9f) return;
+    const double target = pk, floorLv = pk * 0.001;   // -60 dB huipusta: tätä hiljaisempaa ei nosteta
+    const double maxG = std::pow (10.0, 30.0 / 20.0);
+    const int att = (int) (o.keepAttackMs * 0.001 * rate), ramp = std::max (1, (int) (0.02 * rate));
+    for (int i = 0; i < n; ++i)
+    {
+        const double e = env[(size_t) i];
+        double g = e > floorLv ? std::min (maxG, target / e) : std::min (maxG, target / floorLv) * (e / floorLv);   // hiljaisuus hiipuu nollaan
+        g = std::pow (std::max (1e-9, g), o.amount);
+        if (i < att + ramp && o.keepAttackMs > 0.0)
+        {
+            const double k = i < att ? 0.0 : (double) (i - att) / ramp;   // alku ennallaan, sitten liukuma
+            g = 1.0 + (g - 1.0) * k;
+        }
+        L[(size_t) i] = (float) (L[(size_t) i] * g); R[(size_t) i] = (float) (R[(size_t) i] * g);
+    }
+    double e1 = 0; for (int i = 0; i < n; ++i) e1 += (double) L[(size_t) i] * L[(size_t) i] + (double) R[(size_t) i] * R[(size_t) i];
+    const double rms1 = std::sqrt (e1 / (2.0 * n));
+    if (rms1 > 1e-9)
+    {
+        double k = rms0 / rms1;
+        float p = 0; for (int i = 0; i < n; ++i) p = std::max ({ p, std::abs (L[(size_t) i]), std::abs (R[(size_t) i]) });
+        if (p * k > 0.99) k = 0.99 / p;   // ei leikkausta
+        for (int i = 0; i < n; ++i) { L[(size_t) i] = (float) (L[(size_t) i] * k); R[(size_t) i] = (float) (R[(size_t) i] * k); }
+    }
+}
+
+// Rakentaa soitettavan samplen alkuperäisestä (kanavat, näytetaajuus): analyysi, FLATTEN, yleiskuva.
+// rootHzHint > 0: käytetään (analyysi tehty jo aiemmin), muuten analysoidaan.
+inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::vector<float>& inR, int channels, double rate,
+                                      const std::string& name, const FlattenOpts& fo, double rootHzHint = -1.0)
+{
+    auto s = std::make_shared<Sample>();
+    s->length = (int) inL.size(); s->channels = channels; s->rate = rate; s->name = name;
+    s->ch[0] = inL; s->ch[1] = channels > 1 ? inR : inL;
+    if (rootHzHint >= 0.0) s->rootHz = rootHzHint;
+    else
+    {
+        ksamp::SampleData a; a.channels = channels; a.length = s->length; a.rate = rate;
+        a.ch[0] = inL; if (channels > 1) a.ch[1] = inR;
+        ksamp::analyze (a);
+        s->rootHz = a.rootHz;
+    }
+    s->rootNote = s->rootHz > 20.0 ? (float) (69.0 + 12.0 * std::log2 (s->rootHz / 440.0)) : 60.0f;
+    flatten (s->ch[0], s->ch[1], s->length, rate, s->rootHz, fo);
+    float pk = 0; for (int c = 0; c < 2; ++c) for (auto v : s->ch[c]) pk = std::max (pk, std::abs (v));
+    s->peak = pk;
+    s->overview.assign (1024, 0.0f);
+    for (int i = 0; i < s->length; ++i)
+    {
+        auto& o = s->overview[(size_t) ((int64_t) i * 1024 / std::max (1, s->length))];
+        o = std::max ({ o, std::abs (s->ch[0][(size_t) i]), std::abs (s->ch[1][(size_t) i]) });
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// AUTO LOOP: annetuista kohdista (näytteinä) haetaan lähimmät, joissa aaltomuoto jatkuu samassa vaiheessa.
+// Pisteytys: normalisoitu ristikorrelaatio loppukohdan edeltävän ikkunan ja alkukohdan edeltävän ikkunan välillä
+// (sama kuin "mitä soi juuri ennen hyppyä" vs. "mitä soisi samassa kohdassa alun edessä"), sekä tasojen ero.
+// Sävelkorkeiselle samplelle pituus pyöristetään kokonaisiin perusjaksoihin ennen tarkennusta.
+struct LoopPoints { int start = 0, end = 0; double score = 0.0; };
+
+inline LoopPoints findLoop (const Sample& s, int start, int end)
+{
+    LoopPoints r { start, end, 0.0 };
+    const int n = s.length;
+    if (n < 256 || end - start < 64) return r;
+    auto mono = [&] (int i) { return (i < 0 || i >= n) ? 0.0 : 0.5 * ((double) s.ch[0][(size_t) i] + (double) s.ch[1][(size_t) i]); };
+    const double period = s.rootHz > 20.0 ? s.rate / s.rootHz : 0.0;
+    const int w = std::clamp ((int) (period > 0 ? 3.0 * period : 0.01 * s.rate), 64, 4096);
+    // pituus kokonaisiin jaksoihin
+    if (period > 0.0)
+    {
+        const double k = std::max (1.0, std::round ((end - start) / period));
+        end = std::min (n - 1, start + (int) std::lround (k * period));
+    }
+    auto score = [&] (int a, int b)
+    {
+        double xy = 0, xx = 0, yy = 0;
+        for (int i = 1; i <= w; ++i) { const double x = mono (b - i), y = mono (a - i); xy += x * y; xx += x * x; yy += y * y; }
+        if (xx < 1e-12 || yy < 1e-12) return -1.0;
+        const double corr = xy / std::sqrt (xx * yy);
+        const double lv = std::abs (10.0 * std::log10 (xx / yy));   // tasoero dB
+        return corr - 0.02 * lv;
+    };
+    const int rad = std::clamp ((int) (period > 0 ? 2.0 * period : 0.005 * s.rate), 32, 2048);
+    double best = -1e9; int bs = start, be = end;
+    auto tryAt = [&] (int a, int b) { if (a < w || b >= n || b - a < 64) return; const double sc = score (a, b); if (sc > best) { best = sc; bs = a; be = b; } };
+    // 1) loppukohta (alku kiinni), 2) alkukohta (loppu kiinni), 3) molemmat tarkasti
+    for (int de = -rad; de <= rad; de += 2) tryAt (start, end + de);
+    { const int b = be; for (int ds = -rad / 2; ds <= rad / 2; ds += 2) tryAt (start + ds, b); }
+    { const int a0 = bs, b0 = be; for (int ds = -3; ds <= 3; ++ds) for (int de = -3; de <= 3; ++de) tryAt (a0 + ds, b0 + de); }
+    r.start = bs; r.end = be; r.score = best;
+    return r;
+}
+} // namespace tk

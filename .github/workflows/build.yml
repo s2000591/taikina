@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/Taikina_artefacts/Release/VST3/Taikina.vst3" dist/
+          Copy-Item "build/Taikina_artefacts/Release/Standalone/Taikina.exe" dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Taikina-Windows
+          path: dist/
+
+      # Julkaisu: kun CMakeListsin versiolle (esim. 0.9.0) ei vielä ole tagia v0.9.0,
+      # mainin build tekee GitHub-julkaisun zip-tiedostolla ja luo tagin.
+      # Uusi julkaisu = nosta versiota CMakeLists.txt:ssä.
+      - name: Check version
+        id: ver
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(Taikina VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
+          $exists = git ls-remote --tags origin "refs/tags/v$v"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "new=$([string]::IsNullOrEmpty($exists).ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Zip for release
+        if: steps.ver.outputs.new == 'true'
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "Taikina-v${{ steps.ver.outputs.version }}-Windows.zip"
+
+      - name: Release
+        if: steps.ver.outputs.new == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Taikina v${{ steps.ver.outputs.version }}
+          files: Taikina-v${{ steps.ver.outputs.version }}-Windows.zip
+          prerelease: ${{ startsWith(steps.ver.outputs.version, '0.') }}
+          generate_release_notes: true
+
