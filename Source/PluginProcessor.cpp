@@ -14,6 +14,8 @@ TaikinaProcessor::TaikinaProcessor()
       engine (std::make_unique<tk::Engine>())
 {
     for (const auto& d : tk::defs()) raw.push_back (apvts.getRawParameterValue (d.id));
+    for (int k = 0; k < tk::kLfos; ++k)   // oletuskuvio: nouseva porras (kuulee heti, mitä STEP SEQ tekee)
+        for (int i = 0; i < tk::kSteps; ++i) steps[(size_t) k][(size_t) i].store ((i % 4) / 1.5f - 1.0f);
     formats.registerBasicFormats();
     juce::PropertiesFile pf (settingsOptions());
     themeIdx = pf.getIntValue ("theme", 0);
@@ -64,6 +66,19 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     if (! prepared || buffer.getNumChannels() < 2) return;
     if (auto* s = pending.load(); s != active) { active = s; engine->setSample (s); }
     engine->setParams (readParams());
+    for (int k = 0; k < tk::kLfos; ++k)
+        for (int i = 0; i < tk::kSteps; ++i) engine->steps (k).setStep (i, steps[(size_t) k][(size_t) i].load (std::memory_order_relaxed));
+    {
+        double bpm = 120.0, ppq = 0.0; bool playing = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                if (auto b = pos->getBpm()) bpm = *b;
+                if (auto q = pos->getPpqPosition()) ppq = *q;
+                playing = pos->getIsPlaying();
+            }
+        engine->setTransport (bpm, ppq, playing);
+    }
     float* L = buffer.getWritePointer (0);
     float* R = buffer.getWritePointer (1);
     const int total = buffer.getNumSamples();
@@ -77,12 +92,15 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         else if (m.isNoteOff()) engine->noteOff (m.getNoteNumber());
         else if (m.isPitchWheel()) engine->pitchBend ((m.getPitchWheelValue() - 8192) / 8192.0);
         else if (m.isControllerOfType (1)) engine->modWheel (m.getControllerValue() / 127.0);
+        else if (m.isChannelPressure()) engine->aftertouch (m.getChannelPressureValue() / 127.0);
+        else if (m.isAftertouch()) engine->polyPressure (m.getNoteNumber(), m.getAfterTouchValue() / 127.0);
         else if (m.isSustainPedalOn()) engine->sustainPedal (true);
         else if (m.isSustainPedalOff()) engine->sustainPedal (false);
         else if (m.isAllNotesOff() || m.isAllSoundOff()) engine->allNotesOff (m.isAllSoundOff());
     }
     if (cursor < total) engine->render (L + cursor, R + cursor, total - cursor);
     voicesLit.store (engine->activeVoices());
+    for (int k = 0; k < tk::kLfos; ++k) { lfoShown[k].store ((float) engine->lfoValue (k), std::memory_order_relaxed); lfoPhaseShown[k].store ((float) engine->lfoPhase (k), std::memory_order_relaxed); }
     safety.process (L, R, total);   // kuulon turvaketju: aina viimeisenä
 }
 
@@ -155,6 +173,14 @@ juce::String TaikinaProcessor::autoLoop()
          + (s.rootHz > 20.0 ? "  (" + juce::String (juce::roundToInt ((lp.end - lp.start) * s.rootHz / s.rate)) + " periods)" : juce::String());
 }
 
+void TaikinaProcessor::randomizeSteps (int lfo, int quant)
+{
+    kfx::Askeleet a;
+    for (int i = 0; i < tk::kSteps; ++i) a.setStep (i, steps[(size_t) lfo][(size_t) i].load());
+    a.randomize ((uint32_t) juce::Random::getSystemRandom().nextInt(), 1.0, quant);
+    for (int i = 0; i < tk::kSteps; ++i) steps[(size_t) lfo][(size_t) i].store ((float) a.step (i));
+}
+
 // ---------------------------------------------------------------------------
 juce::AudioProcessorEditor* TaikinaProcessor::createEditor() { return new TaikinaEditor (*this); }
 
@@ -162,6 +188,12 @@ void TaikinaProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("samplePath", samplePath.getFullPathName(), nullptr);
+    for (int k = 0; k < tk::kLfos; ++k)
+    {
+        juce::StringArray v;
+        for (int i = 0; i < tk::kSteps; ++i) v.add (juce::String (steps[(size_t) k][(size_t) i].load(), 3));
+        state.setProperty ("steps" + juce::String (k + 1), v.joinIntoString (" "), nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 
@@ -172,6 +204,12 @@ void TaikinaProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             auto tree = juce::ValueTree::fromXml (*xml);
             apvts.replaceState (tree);
+            for (int k = 0; k < tk::kLfos; ++k)
+                if (tree.hasProperty ("steps" + juce::String (k + 1)))
+                {
+                    const auto v = juce::StringArray::fromTokens (tree.getProperty ("steps" + juce::String (k + 1)).toString(), " ", "");
+                    for (int i = 0; i < tk::kSteps && i < v.size(); ++i) steps[(size_t) k][(size_t) i].store (juce::jlimit (-1.0f, 1.0f, v[i].getFloatValue()));
+                }
             const juce::File f (tree.getProperty ("samplePath", "").toString());
             if (f.existsAsFile()) loadSample (f);
             else if (f.getFullPathName().isNotEmpty()) lastError = "SAMPLE NOT FOUND: " + f.getFullPathName();

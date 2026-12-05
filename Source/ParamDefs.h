@@ -4,6 +4,7 @@
 // HUOM: tunnisteita ei saa muuttaa (tallennetut projektit), uudet valinnat aina listojen loppuun.
 #include <cmath>
 #include <string>
+#include <deque>
 #include <vector>
 #include "Engine.h"
 
@@ -39,10 +40,88 @@ inline const Names& filterNames()
 }
 inline const Names& waveNames() { static const Names n { "SINE", "TRI", "SAW", "SQUARE" }; return n; }
 inline const Names& offOnNames() { static const Names n { "OFF", "ON" }; return n; }
+inline const Names& envTypeNames() { static const Names n { "ADSR", "BOUNCE", "CHAIN" }; return n; }
+inline const Names& lfoTypeNames() { static const Names n { "SINE", "TRIANGLE", "SAW UP", "SAW DOWN", "SQUARE", "S&H", "DRIFT", "STEP SEQ", "BOUNCE", "PENDULUM", "LORENZ", "RUNGLER", "3-BODY" }; return n; }
+inline const Names& syncNames() { static const Names n { "OFF", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/32", "1/2 T", "1/4 T", "1/8 T", "1/16 T", "1/4 D", "1/8 D", "1/16 D" }; return n; }
+inline const Names& srcNames() { static const Names n { "-", "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3", "VELOCITY", "NOTE", "MOD WHEEL", "AFTERTOUCH", "RANDOM", "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4" }; return n; }
+inline const Names& dstNames() { static const Names n { "-", "PITCH", "SCAN", "SPEED", "FORMANT", "START", "CUTOFF", "RESO", "DRIVE", "CHARACTER", "AMP", "PAN",
+                                                        "GRAIN SIZE", "DENSITY", "SPRAY", "GRAIN PITCH RND", "BLUR", "SHIMMER", "PARTIALS", "STRETCH" }; return n; }
+
+// --- generoidut parametrit (verhot 2-3 lisäosat, LFO:t, matriisi, makrot): asettimet templateina (funktio-osoittimet)
+template <int K, int F> void setEnv (Params& p, float v)
+{
+    auto& e = p.env[(size_t) K];
+    switch (F) { case 0: e.type = toI (v); break; case 1: e.adsr.a = v; break; case 2: e.adsr.d = v; break; case 3: e.adsr.s = v; break;
+                 case 4: e.adsr.r = v; break; case 5: e.x1 = v; break; case 6: e.x2 = v; break; default: e.loop = v > 0.5f; break; }
+}
+template <int K, int F> void setLfo (Params& p, float v)
+{
+    auto& l = p.lfo[(size_t) K];
+    switch (F) { case 0: l.type = toI (v); break; case 1: l.rate = v; break; case 2: l.sync = toI (v); break; case 3: l.retrig = v > 0.5f; break;
+                 case 4: l.fade = v; break; case 5: l.x1 = v; break; case 6: l.x2 = v; break; case 7: l.steps = toI (v); break; default: l.glide = v; break; }
+}
+template <int K, int F> void setRow (Params& p, float v)
+{
+    auto& m = p.mat[(size_t) K];
+    switch (F) { case 0: m.src = toI (v); break; case 1: m.amt = v; break; case 2: m.dst = toI (v); break; default: m.via = toI (v); break; }
+}
+template <int K> void setMacro (Params& p, float v) { p.macro[(size_t) K] = v; }
+
+inline const char* keepStr (const std::string& x) { static std::deque<std::string> store; store.push_back (x); return store.back().c_str(); }
+
+inline std::string idx1 (int k) { return std::to_string (k + 1); }
+template <int K> void addEnv (std::vector<Def>& d)
+{
+    const std::string n = idx1 (K), sec = "ENV " + n;
+    const char* S = keepStr (sec);
+    d.push_back ({ keepStr ("e" + n + "type"), S, "TYPE", 0, etCount - 1, 0, 0, fmChoice, &envTypeNames(), &setEnv<K, 0>,
+                   "Verhon tyyppi. ADSR = tavallinen (LOOP: attack-decay toistuu kosketinta pidettäessä). BOUNCE = isku ja sen kaiut kuin pomppiva pallo (PING = iskun pituus, GAP = kaikujen väli, FADE = kaiun taso edelliseen nähden, ACCEL = välit lyhenevät / pitenevät, JITTER = ajoituksen hajonta). CHAIN = neljä ketjutettua decayta (TIME, THRESHOLD = milloin seuraava herää, SKEW, TILT; LOOP = kiertää). BOUNCE ja CHAIN vaimenevat päästettäessä RELEASE-ajassa." });
+    if (K == 2)
+    {
+        d.push_back ({ "a3", S, "ATTACK", 0.0005f, 10, 0.01f, 0.3f, fmSec, nullptr, &setEnv<K, 1>, "Attack (BOUNCE: iskun pituus)." });
+        d.push_back ({ "d3", S, "DECAY", 0.005f, 20, 0.5f, 1.0f, fmSec, nullptr, &setEnv<K, 2>, "Decay (BOUNCE: kaikujen väli, CHAIN: ensimmäisen vaiheen aika)." });
+        d.push_back ({ "s3", S, "SUSTAIN", 0, 1, 0.5f, 0, fmPct, nullptr, &setEnv<K, 3>, "Sustain (BOUNCE: kaiun taso, CHAIN: kynnys)." });
+        d.push_back ({ "r3", S, "RELEASE", 0.005f, 20, 0.5f, 1.0f, fmSec, nullptr, &setEnv<K, 4>, "Release." });
+    }
+    d.push_back ({ keepStr ("e" + n + "x1"), S, "SHAPE 1", 0, 1, 0.5f, 0, fmPct, nullptr, &setEnv<K, 5>, "BOUNCE: ACCEL (kaikuvälit lyhenevät +, pitenevät -). CHAIN: SKEW (myöhemmät vaiheet nopeampia / hitaampia)." });
+    d.push_back ({ keepStr ("e" + n + "x2"), S, "SHAPE 2", 0, 1, K == 0 ? 0.0f : 0.5f, 0, fmPct, nullptr, &setEnv<K, 6>, "BOUNCE: JITTER (ajoituksen hajonta). CHAIN: TILT (alku- vai loppupään vaiheet voimakkaammin)." });
+    d.push_back ({ keepStr ("e" + n + "loop"), S, "LOOP", 0, 1, 0, 0, fmChoice, &offOnNames(), &setEnv<K, 7>, "Verho toistuu niin kauan kuin kosketin on alhaalla." });
+}
+template <int K> void addLfo (std::vector<Def>& d)
+{
+    const std::string n = idx1 (K);
+    const char* S = keepStr ("LFO " + n);
+    d.push_back ({ keepStr ("l" + n + "type"), S, "TYPE", 0, ltCount - 1, 0, 0, fmChoice, &lfoTypeNames(), &setLfo<K, 0>,
+                   "LFO:n tyyppi. Perusaallot, S&H (satunnainen porras), DRIFT (pehmeä vaeltava satunnainen), STEP SEQ (piirrettävä 1-32 askeleen kuvio), BOUNCE (pomppiva pallo joka jakson alussa), kaaos: PENDULUM (kaksoisheiluri), LORENZ, RUNGLER (Benjolinin siirtorekisteri), 3-BODY (kolmen kappaleen ongelma). LFO:t ovat yhteisiä kaikille äänille." });
+    d.push_back ({ keepStr ("l" + n + "rate"), S, "RATE", 0.01f, 50, 2, 2, fmHz, nullptr, &setLfo<K, 1>, "Nopeus (STEP SEQ: askelta sekunnissa, kaaos: nopeus). SYNC ohittaa." });
+    d.push_back ({ keepStr ("l" + n + "sync"), S, "SYNC", 0, kSyncCount - 1, 0, 0, fmChoice, &syncNames(), &setLfo<K, 2>,
+                   "Tahdistus isännän tempoon (jakson / STEP SEQ:ssä askeleen pituus). Soiton aikana vaihe lukitaan isännän positioon (paitsi RETRIG ON)." });
+    d.push_back ({ keepStr ("l" + n + "retrig"), S, "RETRIG", 0, 1, 0, 0, fmChoice, &offOnNames(), &setLfo<K, 3>, "ON = LFO alkaa alusta, kun soitetaan nuotti eikä muita koskettimia ole alhaalla." });
+    d.push_back ({ keepStr ("l" + n + "fade"), S, "FADE IN", 0, 10, 0, 1, fmSec, nullptr, &setLfo<K, 4>, "Äänikohtainen sisäänhäivytys: LFO:n vaikutus kasvaa nollasta tässä ajassa (vibrato alkaa vähitellen)." });
+    d.push_back ({ keepStr ("l" + n + "x1"), S, "SHAPE 1", 0, 1, 0.5f, 0, fmPct, nullptr, &setLfo<K, 5>, "Tyypin mukaan: TRIANGLE symmetria, SQUARE pulssin leveys, S&H liukuma, DRIFT vaellus, BOUNCE kiihdytys, kaaos: kaaoksen määrä." });
+    d.push_back ({ keepStr ("l" + n + "x2"), S, "SHAPE 2", 0, 1, 0, 0, fmPct, nullptr, &setLfo<K, 6>, "Tyypin mukaan: perusaalloissa vaihe, BOUNCE vaimennus, PENDULUM / LORENZ lähdön valinta, RUNGLER silmukka, 3-BODY sidos." });
+    d.push_back ({ keepStr ("l" + n + "steps"), S, "STEPS", 1, kSteps, 16, 0, fmInt, nullptr, &setLfo<K, 7>, "STEP SEQ: askelten määrä." });
+    d.push_back ({ keepStr ("l" + n + "glide"), S, "GLIDE", 0, 1, 0, 0, fmPct, nullptr, &setLfo<K, 8>, "STEP SEQ: liuku askeleesta toiseen (osuus askeleen pituudesta)." });
+}
+template <int K> void addRow (std::vector<Def>& d)
+{
+    const std::string n = idx1 (K);
+    const char* S = keepStr ("MATRIX " + n);
+    d.push_back ({ keepStr ("m" + n + "src"), S, "SOURCE", 0, msCount - 1, 0, 0, fmChoice, &srcNames(), &setRow<K, 0>, "Modulaatiolähde." });
+    d.push_back ({ keepStr ("m" + n + "amt"), S, "AMOUNT", -1, 1, 0, 0, fmBi, nullptr, &setRow<K, 1>,
+                   "Määrä. 100 %: PITCH ±24 st, SCAN koko sample, SPEED ±200 %, FORMANT ±24 st, START koko sample (nuotin alussa), CUTOFF ±8 oktaavia, AMP ±100 %, PAN koko alue, GRAIN SIZE ja DENSITY ±4 oktaavia, SPRAY 0,5 s, GRAIN PITCH RND 1200 c, PARTIALS ±64." });
+    d.push_back ({ keepStr ("m" + n + "dst"), S, "TARGET", 0, mdCount - 1, 0, 0, fmChoice, &dstNames(), &setRow<K, 2>, "Kohde." });
+    d.push_back ({ keepStr ("m" + n + "via"), S, "VIA", 0, msCount - 1, 0, 0, fmChoice, &srcNames(), &setRow<K, 3>, "Määrää skaalaava lähde (esim. MOD WHEEL: pyörä säätää LFO:n syvyyttä). - = ei skaalausta." });
+}
+template <int K> void addMacro (std::vector<Def>& d)
+{
+    d.push_back ({ keepStr ("mac" + idx1 (K)), "MACROS", keepStr ("MACRO " + idx1 (K)), 0, 1, 0, 0, fmPct, nullptr, &setMacro<K>,
+                   "Makro: matriisin lähde (MACRO 1-4). Automatisoitava; yksi makro voi ohjata montaa kohdetta." });
+}
 
 inline const std::vector<Def>& defs()
 {
-    static const std::vector<Def> d = {
+    static const std::vector<Def> all = [] { std::vector<Def> d = {
         // --- SAMPLE
         { "mode", "SAMPLE", "MODE", 0, emCount - 1, 0, 0, fmChoice, &modeNames(), [] (Params& p, float v) { p.mode = toI (v); },
           "Soittotapa. CLASSIC = tavallinen uudelleensamplaus (sävel ja nopeus yhdessä). STRETCH = sävel ja aika erikseen (formantit säilyvät). GRAIN = rakeiden pilvi. FREEZE ja RESYNTH: spektrin jäädytys ja oskillaattoripankki." },
@@ -107,24 +186,65 @@ inline const std::vector<Def>& defs()
         { "luonne", "FILTER", "CHARACTER", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.luonne = v; },
           "Luonne: SEM = LP-lovi-HP, Z-plane = morph, Villapaita = acid, Avaruusradio = mutina. Muilla tyypeillä ei vaikutusta." },
         { "fkey", "FILTER", "KEY", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.fkey = v; }, "Rajataajuus seuraa kosketinta (100 % = kromaattisesti, C4 keskellä)." },
-        { "fenv", "FILTER", "ENV 2", -1, 1, 0, 0, fmBi, nullptr, [] (Params& p, float v) { p.fenv = v; }, "ENV 2:n vaikutus rajataajuuteen (±10 oktaavia)." },
+        { "fenv", "FILTER", "ENV 2", -1, 1, 0, 0, fmBi, nullptr, [] (Params& p, float v) { p.fenv = v; }, "ENV 2:n vaikutus rajataajuuteen (±10 oktaavia). ENV 2:n säädöt MOD-sivulla." },
         { "fvel", "FILTER", "VELOCITY", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.fvel = v; }, "Velocityn vaikutus rajataajuuteen." },
         // --- ENV 1 (VCA) ja ENV 2 (suodin)
-        { "a1", "ENV 1 (AMP)", "ATTACK", 0.0005f, 10, 0.002f, 0.3f, fmSec, nullptr, [] (Params& p, float v) { p.env1.a = v; }, "VCA:n attack." },
-        { "d1", "ENV 1 (AMP)", "DECAY", 0.005f, 20, 0.3f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env1.d = v; }, "VCA:n decay." },
-        { "s1", "ENV 1 (AMP)", "SUSTAIN", 0, 1, 1, 0, fmPct, nullptr, [] (Params& p, float v) { p.env1.s = v; }, "VCA:n sustain." },
-        { "r1", "ENV 1 (AMP)", "RELEASE", 0.005f, 20, 0.25f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env1.r = v; }, "VCA:n release." },
-        { "a2", "ENV 2 (FILTER)", "ATTACK", 0.0005f, 10, 0.005f, 0.3f, fmSec, nullptr, [] (Params& p, float v) { p.env2.a = v; }, "Suodinverhon attack." },
-        { "d2", "ENV 2 (FILTER)", "DECAY", 0.005f, 20, 0.4f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env2.d = v; }, "Suodinverhon decay." },
-        { "s2", "ENV 2 (FILTER)", "SUSTAIN", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.env2.s = v; }, "Suodinverhon sustain." },
-        { "r2", "ENV 2 (FILTER)", "RELEASE", 0.005f, 20, 0.3f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env2.r = v; }, "Suodinverhon release." },
+        { "a1", "ENV 1", "ATTACK", 0.0005f, 10, 0.002f, 0.3f, fmSec, nullptr, [] (Params& p, float v) { p.env[0].adsr.a = v; }, "VCA:n attack (BOUNCE: iskun pituus)." },
+        { "d1", "ENV 1", "DECAY", 0.005f, 20, 0.3f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env[0].adsr.d = v; }, "VCA:n decay (BOUNCE: kaikujen väli, CHAIN: aika)." },
+        { "s1", "ENV 1", "SUSTAIN", 0, 1, 1, 0, fmPct, nullptr, [] (Params& p, float v) { p.env[0].adsr.s = v; }, "VCA:n sustain (BOUNCE: kaiun taso, CHAIN: kynnys)." },
+        { "r1", "ENV 1", "RELEASE", 0.005f, 20, 0.25f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env[0].adsr.r = v; }, "VCA:n release." },
+        { "a2", "ENV 2", "ATTACK", 0.0005f, 10, 0.005f, 0.3f, fmSec, nullptr, [] (Params& p, float v) { p.env[1].adsr.a = v; }, "ENV 2:n attack. ENV 2 ohjaa suodinta (FILTER ENV 2) ja on matriisin lähde." },
+        { "d2", "ENV 2", "DECAY", 0.005f, 20, 0.4f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env[1].adsr.d = v; }, "Suodinverhon decay." },
+        { "s2", "ENV 2", "SUSTAIN", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.env[1].adsr.s = v; }, "Suodinverhon sustain." },
+        { "r2", "ENV 2", "RELEASE", 0.005f, 20, 0.3f, 1.0f, fmSec, nullptr, [] (Params& p, float v) { p.env[1].adsr.r = v; }, "Suodinverhon release." },
         // --- OUTPUT
         { "level", "OUTPUT", "LEVEL", -48, 12, 0, 0, fmDb, nullptr, [] (Params& p, float v) { p.level = v; }, "Äänenvoimakkuus." },
         { "pan", "OUTPUT", "PAN", -1, 1, 0, 0, fmBi, nullptr, [] (Params& p, float v) { p.pan = v; }, "Panorointi." },
         { "velAmp", "OUTPUT", "VELOCITY", 0, 1, 0.7f, 0, fmPct, nullptr, [] (Params& p, float v) { p.velAmp = v; }, "Velocityn vaikutus voimakkuuteen." },
         { "poly", "OUTPUT", "VOICES", 1, 16, 16, 0, fmInt, nullptr, [] (Params& p, float v) { p.polyphony = toI (v); }, "Äänien enimmäismäärä (1 = mono)." },
     };
-    return d;
+        addEnv<0> (d); addEnv<1> (d); addEnv<2> (d);
+        addLfo<0> (d); addLfo<1> (d); addLfo<2> (d);
+        addRow<0> (d); addRow<1> (d); addRow<2> (d); addRow<3> (d); addRow<4> (d); addRow<5> (d); addRow<6> (d); addRow<7> (d);
+        addMacro<0> (d); addMacro<1> (d); addMacro<2> (d); addMacro<3> (d);
+        return d; }();
+    return all;
 }
+// Käyttöliittymän rivit tyypin mukaan: tunniste, näyttönimi, bipolaarinen näyttö (0..1 -> -100..+100)
+struct RowView { std::string id; const char* label; bool bi = false; };
+inline std::vector<RowView> envRows (int k, int type)
+{
+    const std::string n = std::to_string (k + 1);
+    const std::string t = "e" + n + "type", a = "a" + n, dd = "d" + n, s = "s" + n, r = "r" + n, x1 = "e" + n + "x1", x2 = "e" + n + "x2", lp = "e" + n + "loop";
+    switch (type)
+    {
+        case etBounce: return { { t, "TYPE" }, { a, "PING" }, { dd, "GAP" }, { s, "FADE" }, { r, "RELEASE" }, { x1, "ACCEL", true }, { x2, "JITTER" }, { lp, "LOOP" } };
+        case etChain: return { { t, "TYPE" }, { dd, "TIME" }, { s, "THRESHOLD" }, { r, "RELEASE" }, { x1, "SKEW", true }, { x2, "TILT", true }, { lp, "LOOP" } };
+        default: return { { t, "TYPE" }, { a, "ATTACK" }, { dd, "DECAY" }, { s, "SUSTAIN" }, { r, "RELEASE" }, { lp, "LOOP" } };
+    }
+}
+inline std::vector<RowView> lfoRows (int k, int type)
+{
+    const std::string n = std::to_string (k + 1), P = "l" + n;
+    std::vector<RowView> v { { P + "type", "TYPE" }, { P + "rate", type >= ltPendulum ? "SPEED" : type == ltSteps ? "STEP RATE" : "RATE" }, { P + "sync", "SYNC" } };
+    switch (type)
+    {
+        case ltTri: v.push_back ({ P + "x1", "SYMMETRY" }); v.push_back ({ P + "x2", "PHASE" }); break;
+        case ltSquare: v.push_back ({ P + "x1", "WIDTH" }); v.push_back ({ P + "x2", "PHASE" }); break;
+        case ltSine: case ltSawUp: case ltSawDown: v.push_back ({ P + "x2", "PHASE" }); break;
+        case ltSH: v.push_back ({ P + "x1", "SMOOTH" }); break;
+        case ltDrift: v.push_back ({ P + "x1", "WANDER" }); break;
+        case ltSteps: v.push_back ({ P + "steps", "STEPS" }); v.push_back ({ P + "glide", "GLIDE" }); break;
+        case ltBounce: v.push_back ({ P + "x1", "ACCEL", true }); v.push_back ({ P + "x2", "SUSTAIN" }); break;
+        case ltPendulum: v.push_back ({ P + "x1", "CHAOS" }); v.push_back ({ P + "x2", "ARM > TIP" }); break;
+        case ltLorenz: v.push_back ({ P + "x1", "RHO" }); v.push_back ({ P + "x2", "X > Z" }); break;
+        case ltRungler: v.push_back ({ P + "x1", "RATIO" }); v.push_back ({ P + "x2", "LOCK" }); break;
+        case ltThreeBody: v.push_back ({ P + "x1", "CHAOS" }); v.push_back ({ P + "x2", "BIND" }); break;
+        default: break;
+    }
+    v.push_back ({ P + "retrig", "RETRIG" }); v.push_back ({ P + "fade", "FADE IN" });
+    return v;
+}
+
 inline int defIndex (const std::string& id) { const auto& d = defs(); for (size_t i = 0; i < d.size(); ++i) if (id == d[i].id) return (int) i; return -1; }
 } // namespace tk

@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <atomic>
+#include <array>
 #include <deque>
 #include <memory>
 #include <vector>
@@ -46,6 +47,11 @@ public:
     void rebuildNow();                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
     std::atomic<int> sampleVersion { 0 };               // kasvaa, kun sample vaihtuu (käyttöliittymä)
     std::atomic<int> voicesLit { 0 };
+
+    // STEP SEQ -kuviot (LFO 1-3, 32 askelta, -1..1): käyttöliittymä kirjoittaa, äänisäie lukee; tallentuvat tilaan
+    std::array<std::array<std::atomic<float>, tk::kSteps>, tk::kLfos> steps;
+    void randomizeSteps (int lfo, int quant);
+    std::atomic<float> lfoShown[tk::kLfos] {}, lfoPhaseShown[tk::kLfos] {};   // LFO:n nykyarvo ja vaihe (käyttöliittymä)
 
     // asetukset (koneen omat): teema
     int theme() const { return themeIdx; }

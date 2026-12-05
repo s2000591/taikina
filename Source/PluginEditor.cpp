@@ -70,10 +70,10 @@ void Row::paint (juce::Graphics& g)
     const float v = value(), n = prm->getValue();
     const bool choice = def.fmt == tk::fmChoice;
     const bool bip = def.lo < 0 && def.hi > 0 && ! choice;
-    const float z = bip ? prm->convertTo0to1 (0.0f) : 0.0f;
     const bool hot = isMouseOverOrDragging();
     if (! choice && def.fmt != tk::fmNote)
     {
+        const float z = bi ? 0.5f : (bip ? prm->convertTo0to1 (0.0f) : 0.0f);
         const float x0 = r.getX() + r.getWidth() * std::min (z, n), x1 = r.getX() + r.getWidth() * std::max (z, n);
         g.setColour (p.colored ? p.mid.withAlpha (hot ? 0.45f : 0.3f) : p.dim.withAlpha (hot ? 0.75f : 0.55f));
         g.fillRect (juce::Rectangle<float> (x0, r.getY() + 1, std::max (1.0f, x1 - x0), r.getHeight() - 3));
@@ -82,11 +82,12 @@ void Row::paint (juce::Graphics& g)
     auto t = getLocalBounds().reduced (5, 0);
     const float a = dimmed ? 0.45f : 1.0f;
     g.setFont (mono (13.5f)); g.setColour (p.mid.withMultipliedAlpha (a));
-    g.drawText (tk::u8 (def.name), t, juce::Justification::centredLeft, false);
+    const juce::String nm = label.isNotEmpty() ? label : tk::u8 (def.name);
+    g.drawText (nm, t, juce::Justification::centredLeft, false);
     g.setFont (mono (13.5f, true)); g.setColour (p.bright.withMultipliedAlpha (a));
-    const auto txt = tk::formatValue (def, v);
+    const auto txt = bi ? ((v > 0.5025f ? "+" : "") + juce::String (juce::roundToInt ((v * 2.0f - 1.0f) * 100.0f))) : tk::formatValue (def, v);
     g.drawText (choice ? "< " + txt + " >" : txt, t, juce::Justification::centredRight, false);
-    if (fresh) kh::ui::newBadge (g, p, r.withWidth (5.0f + juce::GlyphArrangement::getStringWidth (mono (13.5f), tk::u8 (def.name)) + 34.0f), mono (8.5f, true), true);
+    if (fresh) kh::ui::newBadge (g, p, r.withWidth (5.0f + juce::GlyphArrangement::getStringWidth (mono (13.5f), nm) + 34.0f), mono (8.5f, true), true);
 }
 void Row::mouseDown (const juce::MouseEvent& e)
 {
@@ -207,6 +208,139 @@ void WaveView::mouseDrag (const juce::MouseEvent& e)
 }
 void WaveView::mouseUp (const juce::MouseEvent&) { if (dragPrm) dragPrm->endChangeGesture(); dragPrm = nullptr; dragging = -1; }
 void WaveView::mouseMove (const juce::MouseEvent& e) { setMouseCursor (hit ((float) e.x) >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor); }
+// ---------------------------------------------------------------------------
+static float rawP (TaikinaProcessor& p, const juce::String& id) { if (auto* v = p.apvts.getRawParameterValue (id)) return v->load(); return 0.0f; }
+
+LfoView::LfoView (TaikinaProcessor& p, int kk, int a) : proc (p), k (kk), area (a)
+{
+    setTooltip (juce::String ("LFO ") + juce::String (kk + 1) + juce::String::fromUTF8 (". STEP SEQ: piirrä askeleet hiirellä vetämällä (shift = nollaan), oikea klikkaus = satunnainen kuvio, tyhjennys, rampit. Muilla tyypeillä näkyy LFO:n liike."));
+}
+bool LfoView::isSteps() const { return juce::roundToInt (rawP (proc, "l" + juce::String (k + 1) + "type")) == tk::ltSteps; }
+int LfoView::numSteps() const { return juce::jlimit (1, tk::kSteps, juce::roundToInt (rawP (proc, "l" + juce::String (k + 1) + "steps"))); }
+void LfoView::push()
+{
+    hist[(size_t) head] = proc.lfoShown[k].load();
+    head = (head + 1) % (int) hist.size();
+    repaint();
+}
+void LfoView::paint (juce::Graphics& g)
+{
+    const auto& p = pal (area);
+    auto b = getLocalBounds().toFloat();
+    kh::ui::glowFrame (g, b.reduced (1.0f), p.dim, false, 3.0f);
+    auto r = b.reduced (6.0f);
+    const float cy = r.getCentreY(), hh = r.getHeight() * 0.5f;
+    g.setColour (p.dim); g.fillRect (r.getX(), cy, r.getWidth(), 1.0f);
+    if (isSteps())
+    {
+        const int n = numSteps();
+        const float w = r.getWidth() / (float) n;
+        const int cur = juce::jlimit (0, n - 1, (int) (proc.lfoPhaseShown[k].load() * n));
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = proc.steps[(size_t) k][(size_t) i].load();
+            const float y0 = std::min (cy, cy - v * hh), y1 = std::max (cy, cy - v * hh);
+            g.setColour (i == cur ? p.bright : (p.colored ? p.mid : p.mid.withAlpha (0.8f)));
+            g.fillRect (juce::Rectangle<float> (r.getX() + i * w + 1.0f, y0, std::max (1.0f, w - 2.0f), std::max (1.5f, y1 - y0)));
+        }
+        g.setFont (mono (10.0f, true)); g.setColour (p.mid);
+        g.drawText (juce::String (n) + " STEPS", getLocalBounds().reduced (6, 3), juce::Justification::topRight, false);
+        return;
+    }
+    juce::Path path;
+    const int N = (int) hist.size();
+    for (int i = 0; i < N; ++i)
+    {
+        const float v = hist[(size_t) ((head + i) % N)];
+        const float x = r.getX() + r.getWidth() * i / (float) (N - 1), y = cy - v * hh * 0.95f;
+        if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
+    }
+    g.setColour (p.bright); g.strokePath (path, juce::PathStrokeType (1.5f));
+}
+void LfoView::mouseDown (const juce::MouseEvent& e)
+{
+    if (! isSteps()) return;
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "RANDOM"); m.addItem (2, "RANDOM, 8 LEVELS"); m.addItem (3, "RANDOM, 2 LEVELS");
+        m.addSeparator(); m.addItem (4, "RAMP UP"); m.addItem (5, "RAMP DOWN"); m.addItem (6, "INVERT"); m.addItem (7, "CLEAR");
+        juce::Component::SafePointer<LfoView> sp (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [sp] (int c)
+        {
+            if (sp == nullptr || c <= 0) return;
+            auto& st = sp->proc.steps[(size_t) sp->k];
+            const int n = sp->numSteps();
+            switch (c)
+            {
+                case 1: sp->proc.randomizeSteps (sp->k, 0); break;
+                case 2: sp->proc.randomizeSteps (sp->k, 7); break;
+                case 3: sp->proc.randomizeSteps (sp->k, 1); break;
+                case 4: for (int i = 0; i < tk::kSteps; ++i) st[(size_t) i].store (n > 1 ? -1.0f + 2.0f * (i % n) / (float) (n - 1) : 0.0f); break;
+                case 5: for (int i = 0; i < tk::kSteps; ++i) st[(size_t) i].store (n > 1 ? 1.0f - 2.0f * (i % n) / (float) (n - 1) : 0.0f); break;
+                case 6: for (auto& v : st) v.store (-v.load()); break;
+                default: for (auto& v : st) v.store (0.0f); break;
+            }
+            sp->repaint();
+        });
+        return;
+    }
+    lastStep = -1;
+    draw (e);
+}
+void LfoView::mouseDrag (const juce::MouseEvent& e) { if (isSteps() && ! e.mods.isPopupMenu()) draw (e); }
+void LfoView::draw (const juce::MouseEvent& e)
+{
+    auto r = getLocalBounds().toFloat().reduced (6.0f);
+    const int n = numSteps();
+    const int i = juce::jlimit (0, n - 1, (int) ((e.position.x - r.getX()) / r.getWidth() * n));
+    const float v = e.mods.isShiftDown() ? 0.0f : juce::jlimit (-1.0f, 1.0f, 1.0f - 2.0f * (e.position.y - r.getY()) / r.getHeight());
+    auto& st = proc.steps[(size_t) k];
+    if (lastStep >= 0 && lastStep != i)   // nopea veto: väliin jäävät askeleet suoralla
+    {
+        const float v0 = st[(size_t) lastStep].load();
+        const int dir = i > lastStep ? 1 : -1;
+        for (int j = lastStep + dir; j != i; j += dir) st[(size_t) j].store (v0 + (v - v0) * (float) (j - lastStep) / (float) (i - lastStep));
+    }
+    st[(size_t) i].store (v);
+    lastStep = i;
+    repaint();
+}
+
+void EnvView::paint (juce::Graphics& g)
+{
+    const auto& p = pal (area);
+    auto b = getLocalBounds().toFloat();
+    kh::ui::glowFrame (g, b.reduced (1.0f), p.dim, false, 3.0f);
+    const juce::String n (k + 1);
+    tk::EnvP e;
+    e.type = juce::roundToInt (rawP (proc, "e" + n + "type"));
+    e.adsr = { rawP (proc, "a" + n), rawP (proc, "d" + n), rawP (proc, "s" + n), rawP (proc, "r" + n) };
+    e.x1 = rawP (proc, "e" + n + "x1"); e.x2 = rawP (proc, "e" + n + "x2"); e.loop = rawP (proc, "e" + n + "loop") > 0.5f;
+    const double fs = 2000.0, total = 2.0, hold = 1.4;
+    tk::EnvGen gen; gen.prepare (fs); gen.setup (e); gen.on();
+    auto r = b.reduced (6.0f);
+    const int W = std::max (2, (int) r.getWidth()), N = (int) (fs * total);
+    std::vector<float> col ((size_t) W, 0.0f);
+    for (int i = 0; i < N; ++i)
+    {
+        if (i == (int) (hold * fs)) gen.off();
+        const float v = (float) gen.tick();
+        auto& c = col[(size_t) std::min (W - 1, i * W / N)];
+        c = std::max (c, v);
+    }
+    juce::Path path;
+    path.startNewSubPath (r.getX(), r.getBottom());
+    for (int x = 0; x < W; ++x) path.lineTo (r.getX() + (float) x, r.getBottom() - col[(size_t) x] * r.getHeight());
+    path.lineTo (r.getRight(), r.getBottom()); path.closeSubPath();
+    g.setColour (p.mid.withAlpha (0.35f)); g.fillPath (path);
+    g.setColour (p.bright); g.strokePath (path, juce::PathStrokeType (1.2f));
+    const float xr = r.getX() + r.getWidth() * (float) (hold / total);
+    g.setColour (p.dim.brighter (0.3f)); g.fillRect (xr, r.getY(), 1.0f, r.getHeight());
+    g.setFont (mono (10.0f, true)); g.setColour (p.mid);
+    g.drawText ("KEY UP", juce::Rectangle<float> (xr + 3.0f, r.getY(), 60.0f, 12.0f), juce::Justification::centredLeft, false);
+}
+
 } // namespace tkui
 
 // ===========================================================================
@@ -218,37 +352,76 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     addAndMakeVisible (wave);
     wave.onLoad = [this] { chooseFile(); };
     wave.setTooltip (juce::String::fromUTF8 ("Aaltomuoto. Vedä S / E (soiton alku ja loppu) ja LS / LE (looppi) hiirellä. Pudota äänitiedosto tähän tai mihin tahansa kohtaan ikkunassa."));
-    // sarakkeet: alue (väriteemoissa oma väri), osiot ylhäältä alas
-    struct Col { int area; std::vector<const char*> sections; };
-    const std::vector<Col> cols = { { 0, { "SAMPLE" } }, { 1, { "LOOP", "FLATTEN" } }, { 2, { "ENGINE" } }, { 3, { "FILTER" } }, { 4, { "ENV 1 (AMP)", "ENV 2 (FILTER)" } }, { 5, { "OUTPUT" } } };
-    const int x0 = 12, colW = 192, gap = 11, y0 = 262, rowH = 20, headH = 24;
-    for (int ci = 0; ci < (int) cols.size(); ++ci)
+    // sarakkeet: sivu, alue (väriteemoissa oma väri), paikka ja osiot ylhäältä alas
+    struct Col { int page, area, x, y; std::vector<const char*> sections; };
+    const int x0 = 12, colW = 192, gap = 11, rowH = 20, headH = 24;
+    auto cx = [&] (int i) { return x0 + i * (colW + gap); };
+    const std::vector<Col> cols = {
+        { 0, 0, cx (0), 262, { "SAMPLE" } }, { 0, 1, cx (1), 262, { "LOOP", "FLATTEN" } }, { 0, 2, cx (2), 262, { "ENGINE" } },
+        { 0, 3, cx (3), 262, { "FILTER" } }, { 0, 4, cx (4), 262, { "ENV 1" } }, { 0, 5, cx (5), 262, { "OUTPUT", "MACROS" } },
+        { 1, 0, cx (0), 60, { "ENV 2" } }, { 1, 1, cx (1), 60, { "ENV 3" } }, { 1, 2, cx (2), 60, { "LFO 1" } },
+        { 1, 3, cx (3), 60, { "LFO 2" } }, { 1, 4, cx (4), 60, { "LFO 3" } }, { 1, 5, cx (5), 60, { "MACROS" } } };
+    for (const auto& c : cols)
     {
-        const int x = x0 + ci * (colW + gap);
-        int y = y0;
-        for (auto* sec : cols[(size_t) ci].sections)
+        int y = c.y;
+        for (auto* sec : c.sections)
         {
             const int top = y;
             y += headH;
             for (const auto& d : tk::defs())
                 if (juce::String (d.section) == sec)
                 {
-                    auto r = std::make_unique<tkui::Row> (proc, d, cols[(size_t) ci].area);
-                    r->setBounds (x, y, colW, rowH - 2);
-                    addAndMakeVisible (*r);
+                    auto r = std::make_unique<tkui::Row> (proc, d, c.area);
+                    r->page = c.page;
+                    r->setBounds (c.x, y, colW, rowH - 2);
+                    addChildComponent (*r);
                     rows.push_back (std::move (r));
                     y += rowH;
                 }
-            sections.push_back ({ sec, { x, top, colW, y - top }, cols[(size_t) ci].area });
+            sections.push_back ({ sec, { c.x, top, colW, y - top }, c.area, c.page });
             y += 14;
         }
     }
-    for (auto* b : { &loadBtn, &loopBtn, &themeBtn }) addAndMakeVisible (*b);
+    // matriisi (MOD-sivun alaosa): 8 riviä, FROM x AMOUNT -> TO (x VIA)
+    for (int m = 0; m < tk::kRows; ++m)
+    {
+        const juce::String sec = "MATRIX " + juce::String (m + 1);
+        const int y = 400 + m * 30;
+        static const int fx[4] = { 46, 334, 622, 930 }, fw[4] = { 280, 280, 300, 298 };
+        static const char* lab[4] = { "FROM", "AMOUNT", "TO", "VIA" };
+        int f = 0;
+        for (const auto& d : tk::defs())
+            if (juce::String (d.section) == sec && f < 4)
+            {
+                auto r = std::make_unique<tkui::Row> (proc, d, m % 6);
+                r->page = 1; r->label = lab[f];
+                r->setBounds (fx[f], y, fw[f], 24);
+                addChildComponent (*r);
+                rows.push_back (std::move (r));
+                ++f;
+            }
+    }
+    // verhojen muoto ja LFO-näkymät
+    envViews.push_back (std::make_unique<tkui::EnvView> (proc, 0, 4)); envViews.back()->setBounds (cx (4), 262 + 24 + 8 * 20 + 8, colW, 100);
+    envViews.push_back (std::make_unique<tkui::EnvView> (proc, 1, 0)); envViews.back()->setBounds (cx (0), 60 + 24 + 8 * 20 + 8, colW, 110);
+    envViews.push_back (std::make_unique<tkui::EnvView> (proc, 2, 1)); envViews.back()->setBounds (cx (1), 60 + 24 + 8 * 20 + 8, colW, 110);
+    for (auto& v : envViews) addChildComponent (*v);
+    for (int k = 0; k < tk::kLfos; ++k)
+    {
+        lfoViews.push_back (std::make_unique<tkui::LfoView> (proc, k, 2 + k));
+        lfoViews.back()->setBounds (cx (2 + k), 60 + 24 + 8 * 20 + 8, colW, 110);
+        addChildComponent (*lfoViews.back());
+    }
+    for (auto* b : { &loadBtn, &loopBtn, &themeBtn, &mainBtn, &modBtn }) addAndMakeVisible (*b);
     loadBtn.setTooltip (juce::String::fromUTF8 ("Lataa sample (WAV, AIFF, FLAC, OGG, MP3). Tiedoston voi myös vetää ikkunaan."));
     loopBtn.setTooltip (juce::String::fromUTF8 ("AUTO LOOP: hakee nykyisten LOOP START- ja LOOP END -kohtien läheltä kohdat, joissa aaltomuoto jatkuu samassa vaiheessa (naksahdukseton looppi). Sävelkorkeisella samplella loopin pituus pyöristetään kokonaisiin värähtelyjaksoihin. Kytkee loopin päälle."));
     themeBtn.setTooltip (juce::String::fromUTF8 ("Väriteema (koneen asetus, sama kaikissa projekteissa)."));
+    mainBtn.setTooltip (juce::String::fromUTF8 ("Pääsivu: sample, looppi, moottori, suodin, VCA-verho, ulostulo ja makrot."));
+    modBtn.setTooltip (juce::String::fromUTF8 ("Modulaatio: ENV 2-3, LFO 1-3 (STEP SEQ piirretään täällä) ja 8-rivinen modulaatiomatriisi."));
     loadBtn.onClick = [this] { chooseFile(); };
     loopBtn.onClick = [this] { status (proc.autoLoop()); wave.repaint(); };
+    mainBtn.onClick = [this] { setPage (0); };
+    modBtn.onClick = [this] { setPage (1); };
     themeBtn.onClick = [this]
     {
         juce::PopupMenu m;
@@ -257,11 +430,25 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     };
     setSize (kW, kH);
     layoutEngine();
+    layoutDynamic (true);
+    setPage (0);
     setWantsKeyboardFocus (false);
-    startTimerHz (20);
+    startTimerHz (30);
     if (proc.lastError.isNotEmpty()) status (proc.lastError);
 }
 TaikinaEditor::~TaikinaEditor() { setLookAndFeel (nullptr); }
+
+void TaikinaEditor::setPage (int pg)
+{
+    page = juce::jlimit (0, 1, pg);
+    for (auto& r : rows) r->setVisible (r->page == page && r->shown);
+    wave.setVisible (page == 0);
+    for (int k = 0; k < (int) envViews.size(); ++k) envViews[(size_t) k]->setVisible ((k == 0) == (page == 0));
+    for (auto& v : lfoViews) v->setVisible (page == 1);
+    mainBtn.setToggleState (page == 0, juce::dontSendNotification);
+    modBtn.setToggleState (page == 1, juce::dontSendNotification);
+    repaint();
+}
 
 // ENGINE-sarake: vain valitun moottorin säätimet, ylhäältä alas
 void TaikinaEditor::layoutEngine()
@@ -283,10 +470,41 @@ void TaikinaEditor::layoutEngine()
     {
         if (juce::String (r->def.section) != "ENGINE") continue;
         int at = -1; for (size_t i = 0; i < list.size(); ++i) if (juce::String (list[i]) == r->def.id) at = (int) i;
-        r->setVisible (at >= 0);
+        r->shown = at >= 0;
+        r->setVisible (r->shown && r->page == page);
         if (at >= 0) r->setTopLeftPosition (area.getX(), y + at * 20);
     }
     repaint();
+}
+
+// verhot ja LFO:t: rivit ja niiden nimet tyypin mukaan
+void TaikinaEditor::layoutDynamic (bool force)
+{
+    static const char* secs[6] = { "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3" };
+    bool any = false;
+    for (int j = 0; j < 6; ++j)
+    {
+        const int k = j % 3;
+        const bool isEnv = j < 3;
+        const juce::String tid = (isEnv ? "e" : "l") + juce::String (k + 1) + "type";
+        const int type = juce::roundToInt (proc.apvts.getRawParameterValue (tid)->load());
+        if (! force && type == dynTypes[j]) continue;
+        dynTypes[j] = type; any = true;
+        const auto list = isEnv ? tk::envRows (k, type) : tk::lfoRows (k, type);
+        for (const auto& s : sections)
+        {
+            if (s.name != secs[j]) continue;
+            for (auto& r : rows)
+            {
+                if (juce::String (r->def.section) != secs[j] || r->page != s.page) continue;
+                int at = -1; for (size_t i = 0; i < list.size(); ++i) if (list[i].id == r->def.id) at = (int) i;
+                r->shown = at >= 0;
+                if (at >= 0) { r->label = list[(size_t) at].label; r->bi = list[(size_t) at].bi; r->setTopLeftPosition (s.r.getX(), s.r.getY() + 24 + at * 20); r->repaint(); }
+                r->setVisible (r->shown && r->page == page);
+            }
+        }
+    }
+    if (any) repaint();
 }
 
 void TaikinaEditor::applyTheme()
@@ -303,6 +521,8 @@ void TaikinaEditor::resized()
     themeBtn.setBounds (kW - 12 - 70, 14, 70, 24);
     loopBtn.setBounds (themeBtn.getX() - 8 - 96, 14, 96, 24);
     loadBtn.setBounds (loopBtn.getX() - 8 - 64, 14, 64, 24);
+    mainBtn.setBounds (520, 14, 70, 24);
+    modBtn.setBounds (598, 14, 70, 24);
 }
 
 void TaikinaEditor::paint (juce::Graphics& g)
@@ -325,6 +545,7 @@ void TaikinaEditor::paint (juce::Graphics& g)
     // osiot
     for (const auto& s : sections)
     {
+        if (s.page != page) continue;
         const auto& sp = tkui::pal (s.area);
         g.setColour (sp.colored ? sp.mid : sp.dim.brighter (0.4f)); g.setFont (tkui::mono (13.0f, true));
         g.drawText (s.name, s.r.getX(), s.r.getY(), s.r.getWidth(), 18, juce::Justification::bottomLeft);
@@ -332,7 +553,7 @@ void TaikinaEditor::paint (juce::Graphics& g)
     }
     // ENGINE-sarakkeen otsikko ja ohje (CLASSIC: ei omia säätimiä)
     for (const auto& s : sections)
-        if (s.name == "ENGINE")
+        if (s.name == "ENGINE" && page == 0)
         {
             const auto& sp = tkui::pal (s.area);
             g.setFont (tkui::mono (13.0f, true)); g.setColour (sp.bright);
@@ -343,11 +564,44 @@ void TaikinaEditor::paint (juce::Graphics& g)
                 g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud.\nFREEZE: held spectrum.\nRESYNTH: oscillator bank."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 150, juce::Justification::topLeft, 8);
             }
         }
+    if (page == 1)
+    {
+        // LFO:jen otsikossa tyyppi, matriisin otsikko ja rivinumerot
+        for (const auto& s : sections)
+            if (s.page == 1 && (s.name.startsWith ("LFO") || s.name.startsWith ("ENV")))
+            {
+                const auto& sp = tkui::pal (s.area);
+                const juce::String tid = (s.name.startsWith ("ENV") ? "e" : "l") + s.name.getLastCharacters (1) + "type";
+                const int t = juce::roundToInt (proc.apvts.getRawParameterValue (tid)->load());
+                const auto& nm = s.name.startsWith ("ENV") ? tk::envTypeNames() : tk::lfoTypeNames();
+                g.setFont (tkui::mono (13.0f, true)); g.setColour (sp.bright);
+                g.drawText (tk::u8 (nm[(size_t) juce::jlimit (0, (int) nm.size() - 1, t)]), s.r.getX(), s.r.getY(), s.r.getWidth(), 18, juce::Justification::bottomRight);
+            }
+        g.setFont (tkui::mono (13.0f, true)); g.setColour (p.colored ? p.mid : p.dim.brighter (0.4f));
+        g.drawText ("MOD MATRIX", 12, 374, 300, 18, juce::Justification::bottomLeft);
+        g.setColour (p.dim); g.fillRect (12, 393, kW - 24, 1);
+        g.setFont (tkui::mono (12.0f)); g.setColour (p.mid);
+        g.drawText (juce::String::fromUTF8 ("FROM × AMOUNT → TO   (× VIA: e.g. MOD WHEEL sets the depth)"), 320, 374, 700, 18, juce::Justification::bottomLeft);
+        for (int m = 0; m < tk::kRows; ++m)
+        {
+            const auto& sp = tkui::pal (m % 6);
+            g.setFont (tkui::mono (14.0f, true)); g.setColour (sp.bright);
+            g.drawText (juce::String (m + 1), 12, 400 + m * 30, 28, 24, juce::Justification::centred);
+        }
+        // makrosarakkeen ohje
+        for (const auto& s : sections)
+            if (s.page == 1 && s.name == "MACROS")
+            {
+                g.setFont (tkui::mono (12.0f)); g.setColour (tkui::pal (s.area).mid);
+                g.drawFittedText (juce::String::fromUTF8 ("Macros are matrix sources.\nOne macro can move many\ntargets: map it in the\nmatrix below, automate it\nin the host."), s.r.getX() + 4, s.r.getBottom() + 8, s.r.getWidth() - 8, 90, juce::Justification::topLeft, 6);
+            }
+    }
     // tilarivi
     g.setColour (p.dim); g.fillRect (0, kH - 28, kW, 1);
     g.setFont (tkui::mono (12.5f)); g.setColour (p.mid);
     const bool fresh = statusAt != 0 && juce::Time::getMillisecondCounter() - statusAt < 8000;
-    g.drawText (fresh ? statusText : juce::String ("drag S / E / LS / LE in the waveform   drag rows   double-click = default   right-click = list   shift = fine"),
+    g.drawText (fresh ? statusText : page == 1 ? juce::String ("draw STEP SEQ steps with the mouse   right-click a step view = random / ramps / clear   drag rows   double-click = default")
+                                               : juce::String ("drag S / E / LS / LE in the waveform   drag rows   double-click = default   right-click = list   shift = fine"),
                 14, kH - 26, kW - 200, 24, juce::Justification::centredLeft);
     g.setColour (p.bright);
     g.drawText ("VOICES " + juce::String (juce::jmax (0, seenVoices)), kW - 150, kH - 26, 136, 24, juce::Justification::centredRight);
@@ -366,6 +620,9 @@ void TaikinaEditor::timerCallback()
         if (juce::String (r->def.id) == "luonne") { const bool d = ! kh::Suodin::usesLuonne (ft); if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
         else if (juce::String (r->def.id) == "root") { const bool d = proc.apvts.getRawParameterValue ("autoRoot")->load() > 0.5f; if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
     layoutEngine();
+    layoutDynamic();
+    if (page == 1) for (auto& lv : lfoViews) lv->push();
+    for (auto& ev : envViews) if (ev->isVisible()) ev->repaint();
     if (statusAt != 0 && juce::Time::getMillisecondCounter() - statusAt > 8000) { statusAt = 0; repaint (0, kH - 28, kW, 28); }
 }
 

@@ -29,6 +29,10 @@ public:
     const tk::Def& def;
     bool fresh = false;      // NEW-merkki (uusi ominaisuus testattavaksi)
     bool dimmed = false;     // ei vaikutusta nykyisillä valinnoilla
+    juce::String label;      // näyttönimi tyypin mukaan (tyhjä = def.name)
+    bool bi = false;         // 0..1-arvo näytetään -100..+100
+    int page = 0;            // sivu (0 = MAIN, 1 = MOD)
+    bool shown = true;       // dynaaminen näkyvyys (tyypin mukaan)
 private:
     float value() const;
     void setValue (float v);
@@ -61,6 +65,35 @@ private:
     juce::RangedAudioParameter* dragPrm = nullptr;
 };
 
+// LFO:n näkymä: STEP SEQ -kuvion piirto (vedä = piirrä, oikea klikkaus = valikko) tai muilla tyypeillä arvon jälki
+class LfoView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    LfoView (TaikinaProcessor& p, int k, int area);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void push();   // ajastimelta: uusi arvo jälkeen
+private:
+    bool isSteps() const;
+    int numSteps() const;
+    void draw (const juce::MouseEvent&);
+    TaikinaProcessor& proc;
+    int k, area, lastStep = -1;
+    std::array<float, 160> hist {}; int head = 0;
+};
+
+// verhon muoto (simuloitu nykyisillä säädöillä: 1,5 s pidetty, sitten päästö)
+class EnvView : public juce::Component
+{
+public:
+    EnvView (TaikinaProcessor& p, int kk, int a) : proc (p), k (kk), area (a) {}
+    void paint (juce::Graphics&) override;
+private:
+    TaikinaProcessor& proc;
+    int k, area;
+};
+
 class Look : public juce::LookAndFeel_V4
 {
 public:
@@ -88,7 +121,9 @@ public:
     void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
     static constexpr int kW = 1240, kH = 720;
     void layoutEngine();   // ENGINE-sarakkeen rivit valitun moottorin mukaan
-    int shownMode = -1;
+    void layoutDynamic (bool force = false);   // verhojen ja LFO:jen rivit tyypin mukaan
+    void setPage (int p);
+    int shownMode = -1, page = 0;
     void status (const juce::String& s) { statusText = s; statusAt = juce::Time::getMillisecondCounter(); repaint (0, kH - 28, kW, 28); }
     void applyTheme();
 
@@ -100,9 +135,12 @@ private:
     juce::TooltipWindow tips { this, 600 };
     tkui::WaveView wave;
     std::vector<std::unique_ptr<tkui::Row>> rows;
-    struct Section { juce::String name; juce::Rectangle<int> r; int area; };
+    struct Section { juce::String name; juce::Rectangle<int> r; int area; int page; };
     std::vector<Section> sections;
-    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" };
+    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" };
+    std::vector<std::unique_ptr<tkui::LfoView>> lfoViews;
+    std::vector<std::unique_ptr<tkui::EnvView>> envViews;
+    int dynTypes[6] { -1, -1, -1, -1, -1, -1 };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String statusText; juce::uint32 statusAt = 0;
     int seenVersion = -1, seenVoices = -1;

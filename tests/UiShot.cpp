@@ -69,10 +69,17 @@ int main (int argc, char** argv)
         TaikinaProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
         check (std::abs (q.apvts.getRawParameterValue ("loopStart")->load() - p.apvts.getRawParameterValue ("loopStart")->load()) < 1e-5f, "tila: parametrit säilyvät");
     }
+    {
+        p.steps[1][3].store (0.625f);
+        juce::MemoryBlock mb; p.getStateInformation (mb);
+        TaikinaProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (std::abs (q.steps[1][3].load() - 0.625f) < 1e-3f && std::abs (q.steps[0][3].load() - 1.0f) < 1e-3f, "tila: STEP SEQ -kuviot säilyvät");
+    }
     // kuvakaappaukset
-    auto shot = [&] (const juce::String& name)
+    auto shot = [&] (const juce::String& name, int page = 0)
     {
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        if (auto* te = dynamic_cast<TaikinaEditor*> (ed.get())) te->setPage (page);
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         juce::PNGImageFormat png; juce::FileOutputStream os (dir.getChildFile (name));
         if (os.openedOk()) { os.setPosition (0); os.truncate(); png.writeImageToStream (img, os); }
@@ -83,6 +90,22 @@ int main (int argc, char** argv)
     p.apvts.getParameter ("mode")->setValueNotifyingHost (p.apvts.getParameter ("mode")->convertTo0to1 (4.0f));
     shot ("ui_resynth.png");
     p.apvts.getParameter ("mode")->setValueNotifyingHost (0.0f);
+    auto setV = [&] (const char* id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+    setV ("l1type", tk::ltSteps); setV ("l1steps", 12); setV ("l2type", tk::ltPendulum); setV ("l3type", tk::ltTri);
+    setV ("e2type", tk::etBounce); setV ("a2", 0.05f); setV ("d2", 0.25f); setV ("s2", 0.7f); setV ("e2x1", 0.7f);
+    setV ("e3type", tk::etChain); setV ("e3loop", 1);
+    setV ("m1src", tk::msLfo1); setV ("m1dst", tk::mdCutoff); setV ("m1amt", 0.4f);
+    setV ("m2src", tk::msLfo2); setV ("m2dst", tk::mdScan); setV ("m2amt", 0.2f); setV ("m2via", tk::msWheel);
+    setV ("m3src", tk::msMacro1); setV ("m3dst", tk::mdGrSize); setV ("m3amt", -0.5f);
+    p.randomizeSteps (0, 7);
+    shot ("ui_mod.png", 1);
+    setV ("e1type", tk::etBounce); setV ("a1", 0.03f); setV ("d1", 0.3f); setV ("s1", 0.75f); setV ("e1x1", 0.75f);
+    shot ("ui_env1.png", 0);
+    {
+        auto a = render (p, 2.5, 57);
+        bool fin = true; for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) fin &= std::isfinite (a.getSample (c, i));
+        check (fin && a.getMagnitude (0, 0, a.getNumSamples()) > 0.01f, "soitto modulaatiolla (BOUNCE, STEP SEQ, PENDULUM, matriisi): ääntä tulee");
+    }
     std::printf ("%d virhettä\n", fails);
     return fails;
 }

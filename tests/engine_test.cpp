@@ -114,7 +114,7 @@ int main()
         auto st = violinish (44100.0, 2.0, off);
         check (st->marks.size() > 400, "STRETCH: perusjaksojen merkit " + std::to_string (st->marks.size()) + " (odotus noin 440)");
         tk::Engine e2; e2.prepare (fs); e2.setSample (st.get());
-        tk::Params q; q.mode = tk::emStretch; q.cutoff = 20000.0f; q.env1.r = 0.01f; e2.setParams (q);
+        tk::Params q; q.mode = tk::emStretch; q.cutoff = 20000.0f; q.env[0].adsr.r = 0.01f; e2.setParams (q);
         auto a = play (e2, 69, 3.0, fs);   // A4 = oktaavi ylös
         const double f1 = pitchOf (a, 0.5), d1 = endOf (a);
         q.speed = 0.5f; e2.setParams (q);
@@ -161,6 +161,139 @@ int main()
         auto d = play (e3, 57, 1.0, fs);
         bool fd = true; double pd = 0; for (auto v : d) { fd &= std::isfinite (v); pd = std::max (pd, (double) std::abs (v)); }
         check (fd && pd > 0.01 && pd < 3.0, "RESYNTH saha + STRETCH: soi, huippu " + std::to_string (pd));
+    }
+    // ===================== MODULAATIO
+    {
+        // siniaalto 220 Hz, 3 s (toinen versio nousevalla voimakkuudella START-testiin)
+        const double sr = 48000.0; const int n = (int) (3.0 * sr);
+        std::vector<float> L ((size_t) n), R ((size_t) n), L2 ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            L[(size_t) i] = R[(size_t) i] = (float) (0.5 * std::sin (2 * tk::kPi * 220.0 * i / sr));
+            L2[(size_t) i] = L[(size_t) i] * (float) i / (float) n;
+        }
+        auto sn = tk::build (L, R, 2, sr, "sine", off, 220.0);
+        auto ramp = tk::build (L2, L2, 2, sr, "ramp", off, 220.0);
+        auto zcHz = [&] (const std::vector<float>& a, double t0, double t1)
+        {
+            int z = 0; double first = -1, last = -1;
+            for (int i = (int) (t0 * fs) + 1; i < (int) (t1 * fs); ++i)
+                if (a[(size_t) i - 1] < 0.0f && a[(size_t) i] >= 0.0f)
+                {
+                    const double x = i - 1 + a[(size_t) i - 1] / (a[(size_t) i - 1] - a[(size_t) i]);
+                    if (first < 0) first = x;
+                    last = x; ++z;
+                }
+            return z > 1 ? (z - 1) * fs / (last - first) : 0.0;
+        };
+        auto rmsW = [&] (const std::vector<float>& a, double t0, double t1)
+        { double e = 0; int c = 0; for (int i = (int) (t0 * fs); i < (int) (t1 * fs) && i < (int) a.size(); ++i) { e += a[(size_t) i] * a[(size_t) i]; ++c; } return std::sqrt (e / std::max (1, c)); };
+        tk::Engine e; e.prepare (fs); e.setSample (sn.get());
+        tk::Params q; q.cutoff = 20000.0f; q.velAmp = 0.0f; q.autoRoot = false; q.root = 57;
+        // LFO 1 SINE 4 Hz -> PITCH ±1 st
+        q.lfo[0].type = tk::ltSine; q.lfo[0].rate = 4.0f; q.lfo[0].retrig = true;
+        q.mat[0] = { tk::msLfo1, tk::mdPitch, tk::msOff, 1.0f / 24.0f };
+        e.setParams (q);
+        auto a = play (e, 57, 1.0, fs); e.allNotesOff (true);
+        double lo = 1e9, hi = 0;
+        for (double t = 0.05; t < 0.95; t += 0.025) { const double h = zcHz (a, t, t + 0.025); if (h > 0) { lo = std::min (lo, h); hi = std::max (hi, h); } }
+        check (lo > 200.0 && lo < 212.0 && hi > 228.0 && hi < 240.0, "LFO SINE -> PITCH ±1 st: " + std::to_string (lo) + " .. " + std::to_string (hi) + " Hz (207,7 .. 233,1)");
+        // FADE IN 1 s: vibrato alussa pieni
+        q.lfo[0].fade = 1.0f; e.setParams (q);
+        a = play (e, 57, 1.5, fs); e.allNotesOff (true);
+        double dev0 = 0, dev1 = 0;
+        for (double t = 0.0; t < 0.2; t += 0.025) dev0 = std::max (dev0, std::abs (zcHz (a, t, t + 0.025) - 220.0));
+        for (double t = 1.0; t < 1.45; t += 0.025) dev1 = std::max (dev1, std::abs (zcHz (a, t, t + 0.025) - 220.0));
+        check (dev0 < 0.4 * dev1 && dev1 > 8.0, "LFO FADE IN: poikkeama alussa " + std::to_string (dev0) + " Hz, lopussa " + std::to_string (dev1) + " Hz");
+        q.lfo[0].fade = 0.0f;
+        // VIA MOD WHEEL: pyörä 0 = ei vibratoa
+        q.mat[0].via = tk::msWheel; e.setParams (q); e.modWheel (0.0);
+        a = play (e, 57, 0.6, fs); e.allNotesOff (true);
+        double dv = 0; for (double t = 0.05; t < 0.55; t += 0.025) dv = std::max (dv, std::abs (zcHz (a, t, t + 0.025) - 220.0));
+        e.modWheel (1.0);
+        auto a2 = play (e, 57, 0.6, fs); e.allNotesOff (true);
+        double dv2 = 0; for (double t = 0.05; t < 0.55; t += 0.025) dv2 = std::max (dv2, std::abs (zcHz (a2, t, t + 0.025) - 220.0));
+        check (dv < 1.0 && dv2 > 8.0, "VIA MOD WHEEL: pyörä 0 -> " + std::to_string (dv) + " Hz, pyörä 1 -> " + std::to_string (dv2) + " Hz");
+        q.mat[0] = {}; e.modWheel (0.0);
+        // STEP SEQ -> AMP: askeleet -1 / +1 vuorotellen, 8 askelta / s
+        q.lfo[1].type = tk::ltSteps; q.lfo[1].rate = 8.0f; q.lfo[1].steps = 2; q.lfo[1].retrig = true;
+        e.steps (1).setStep (0, -1.0); e.steps (1).setStep (1, 1.0);
+        q.mat[1] = { tk::msLfo2, tk::mdAmp, tk::msOff, 1.0f };
+        e.setParams (q);
+        a = play (e, 57, 1.0, fs); e.allNotesOff (true);
+        const double r0 = rmsW (a, 0.02, 0.11), r1 = rmsW (a, 0.145, 0.235), r2 = rmsW (a, 0.27, 0.36);
+        check (r0 < 0.01 && r1 > 0.6 && r2 < 0.01, "STEP SEQ -> AMP: askeleet " + std::to_string (r0) + " / " + std::to_string (r1) + " / " + std::to_string (r2));
+        q.lfo[1].glide = 0.5f; e.setParams (q);
+        a = play (e, 57, 0.5, fs); e.allNotesOff (true);
+        const double g0 = rmsW (a, 0.150, 0.160), g1 = rmsW (a, 0.215, 0.245);
+        check (g0 > 0.15 && g0 < 0.75 * g1, "STEP SEQ GLIDE: askeleen alussa " + std::to_string (g0) + ", lopussa " + std::to_string (g1));
+        q.mat[1] = {}; q.lfo[1] = {};
+        // MACRO 1 -> CUTOFF -100 %: Moog sulkeutuu
+        q.mat[2] = { tk::msMacro1, tk::mdCutoff, tk::msOff, -1.0f };
+        q.macro[0] = 0.0f; e.setParams (q);
+        a = play (e, 57, 0.4, fs); e.allNotesOff (true);
+        const double c0 = rmsW (a, 0.1, 0.4);
+        q.macro[0] = 1.0f; e.setParams (q);
+        a = play (e, 57, 0.4, fs); e.allNotesOff (true);
+        const double c1 = rmsW (a, 0.1, 0.4);
+        check (c0 > 0.2 && c1 < 0.05 * c0, "MACRO 1 -> CUTOFF: " + std::to_string (c0) + " -> " + std::to_string (c1));
+        q.mat[2] = {}; q.macro[0] = 0.0f;
+        // ENV 1 BOUNCE: iskut tihenevät (ACCEL +) ja ääni loppuu itsestään kosketinta pidettäessä
+        q.env[0].type = tk::etBounce; q.env[0].adsr = { 0.04f, 0.3f, 0.75f, 0.2f }; q.env[0].x1 = 0.75f; q.env[0].x2 = 0.0f;
+        e.setParams (q);
+        a = play (e, 57, 2.5, fs);
+        std::vector<double> peaks; double prev = 0; bool rising = true;
+        for (double t = 0.0; t < 2.0; t += 0.004)
+        {
+            const double v = rmsW (a, t, t + 0.004);
+            if (rising && v < prev * 0.9 && prev > 0.02) { peaks.push_back (t); rising = false; }
+            else if (! rising && v > prev * 1.1) rising = true;
+            prev = v;
+        }
+        const bool tighter = peaks.size() >= 4 && (peaks[3] - peaks[2]) < (peaks[1] - peaks[0]);
+        check (tighter && e.activeVoices() == 0, "ENV 1 BOUNCE: " + std::to_string (peaks.size()) + " iskua, välit " + (peaks.size() >= 4 ? std::to_string (peaks[1] - peaks[0]) + " -> " + std::to_string (peaks[3] - peaks[2]) : std::string ("?")) + " s, ääniä lopussa " + std::to_string (e.activeVoices()));
+        e.allNotesOff (true);
+        // ENV 1 CHAIN + LOOP: soi pitkään
+        q.env[0].type = tk::etChain; q.env[0].adsr = { 0.01f, 0.2f, 0.3f, 0.2f }; q.env[0].x1 = 0.5f; q.env[0].x2 = 0.5f; q.env[0].loop = true;
+        e.setParams (q);
+        a = play (e, 57, 3.0, fs); e.allNotesOff (true);
+        check (rmsW (a, 2.5, 3.0) > 0.03 && rmsW (a, 0.0, 0.3) > 0.05, "ENV 1 CHAIN LOOP: soi 2,5 s:n jälkeen (" + std::to_string (rmsW (a, 2.5, 3.0)) + ")");
+        q.env[0] = {};
+        // START <- VELOCITY 50 %: nousevan samplen alku hypätään yli
+        e.setSample (ramp.get());
+        q.mat[3] = { tk::msVel, tk::mdStart, tk::msOff, 0.5f }; e.setParams (q);
+        a = play (e, 57, 0.2, fs); e.allNotesOff (true);
+        q.mat[3] = {}; e.setParams (q);
+        auto b = play (e, 57, 0.2, fs); e.allNotesOff (true);
+        check (rmsW (a, 0.01, 0.1) > 0.15 && rmsW (b, 0.01, 0.1) < 0.02, "START <- VELOCITY: alku " + std::to_string (rmsW (b, 0.01, 0.1)) + " -> " + std::to_string (rmsW (a, 0.01, 0.1)));
+        // LFO SYNC 1/4: vaihe isännän positiosta (120 BPM, ppq 0,25)
+        e.setTransport (120.0, 0.25, true);
+        q.lfo[2].type = tk::ltSawUp; q.lfo[2].sync = 5; e.setParams (q);
+        float tmp[32] {}; float tmp2[32] {};
+        e.render (tmp, tmp2, 16);
+        check (std::abs (e.lfoPhase (2) - (0.25 + 16.0 / fs * 2.0)) < 1e-4, "LFO SYNC 1/4: vaihe " + std::to_string (e.lfoPhase (2)) + " (odotus 0,2507)");
+    }
+    // ===================== LFO-tyypit ja ADSR LOOP suoraan
+    {
+        bool allOk = true; std::string bad;
+        for (int t = 0; t < tk::ltCount; ++t)
+        {
+            tk::Lfo l; l.prepare (fs, 11); tk::LfoP p; p.type = t; p.rate = 3.0f; p.x1 = 0.6f; p.x2 = 0.3f; p.steps = 8;
+            kfx::Askeleet sq; sq.randomize (5);
+            double mn = 9, mx = -9, sum = 0, sum2 = 0; int cnt = 0; bool fin = true;
+            for (int i = 0; i < (int) (4.0 * fs) / 16; ++i)
+            {
+                const double v = l.run (p, 3.0, 16, sq);
+                fin &= std::isfinite (v); mn = std::min (mn, v); mx = std::max (mx, v); sum += v; sum2 += v * v; ++cnt;
+            }
+            const double sd = std::sqrt (std::max (0.0, sum2 / cnt - (sum / cnt) * (sum / cnt)));
+            if (! fin || mn < -1.0001 || mx > 1.0001 || sd < 0.05) { allOk = false; bad += std::string (" ") + std::to_string (t) + "(sd " + std::to_string (sd) + ")"; }
+        }
+        check (allOk, "LFO-tyypit (13): rajoissa ja liikkuvat" + bad);
+        tk::EnvGen g; g.prepare (fs); tk::EnvP ep; ep.adsr = { 0.05f, 0.05f, 0.0f, 0.2f }; ep.loop = true; g.setup (ep); g.on();
+        int cycles = 0; double pv = 0; bool up = true;
+        for (int i = 0; i < (int) fs; ++i) { const double v = g.tick(); if (up && v < pv) { ++cycles; up = false; } else if (! up && v > pv) up = true; pv = v; }
+        check (cycles >= 6 && cycles <= 12, "ENV ADSR LOOP: " + std::to_string (cycles) + " kierrosta sekunnissa");
     }
     std::printf ("%d virhettä\n", fails);
     return fails;
