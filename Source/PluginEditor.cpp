@@ -273,8 +273,8 @@ void TaikinaEditor::layoutEngine()
         {},                                                                                          // CLASSIC
         { "scan", "speed", "formant" },                                                              // STRETCH
         { "scan", "speed", "grSize", "grDensity", "grSpray", "grPitchRnd", "grPanRnd", "grReverse" },  // GRAIN
-        { "scan", "speed", "formant" },                                                              // FREEZE (tulossa)
-        { "scan", "speed", "formant" } };                                                            // RESYNTH (tulossa)
+        { "scan", "speed", "blur", "shimmer" },                                                      // FREEZE
+        { "scan", "speed", "rsPartials", "rsWave", "rsGlide", "blur", "rsStretch", "rsSlice" } };    // RESYNTH
     const auto& list = show[(size_t) juce::jlimit (0, (int) show.size() - 1, m)];
     juce::Rectangle<int> area;
     for (auto& s : sections) if (s.name == "ENGINE") area = s.r;
@@ -340,7 +340,7 @@ void TaikinaEditor::paint (juce::Graphics& g)
             if (shownMode == tk::emClassic)
             {
                 g.setFont (tkui::mono (12.0f)); g.setColour (sp.mid);
-                g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 110, juce::Justification::topLeft, 8);
+                g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud.\nFREEZE: held spectrum.\nRESYNTH: oscillator bank."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 150, juce::Justification::topLeft, 8);
             }
         }
     // tilarivi

@@ -13,7 +13,7 @@
 //   Aika (STRETCH ja GRAIN): lukukohta alkaa START-kohdasta ja etenee SPEED-nopeudella (1 = alkuperäinen,
 //   0 = paikallaan, negatiivinen = takaperin); SCAN lisätään lukukohtaan (moduloitava kuin wavetable).
 //   Looppi koskee lukukohtaa (FORWARD kiertää, PING-PONG kääntää suunnan).
-//   (FREEZE, RESYNTH: tulossa; siihen asti soivat kuten STRETCH)
+//   FREEZE ja RESYNTH: ks. Spectrum.h (spektrin jäädytys, Panharmonium-henkinen oskillaattoripankki).
 // Äänet: 16 (24 paikkaa varastamisen häivytyksille), ENV 1 = VCA, ENV 2 = suodin.
 #include <algorithm>
 #include <array>
@@ -42,6 +42,7 @@ struct Params
     float start = 0.0f, end = 1.0f; bool reverse = false;
     int loopMode = lpOff; float loopStart = 0.25f, loopEnd = 0.75f, xfade = 0.1f;   // xfade: osuus loopin pituudesta
     float scan = 0.0f, speed = 1.0f, formant = 0.0f;
+    float blur = 0.5f, shimmer = 0.0f, rsGlide = 0.05f, rsStretch = 0.0f, rsSlice = 0.0f; int rsPartials = 24, rsWave = 0;
     float grSize = 0.08f, grDensity = 30.0f, grSpray = 0.02f, grPitchRnd = 0.0f, grPanRnd = 0.0f, grReverse = 0.0f;   // s, 1/s, s, sentit, 0..1, 0..1
     int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
     Adsr env1 { 0.002f, 0.3f, 1.0f, 0.25f }, env2 { 0.005f, 0.4f, 0.0f, 0.3f };
@@ -172,6 +173,7 @@ public:
         }
         for (auto& g : grains) g.on = false;
         nextGrain = 0.0; timeEnded = false;
+        fz.reset ((uint32_t) (stamp * 2654435761u) ^ (uint32_t) (idx + 1)); rs.reset();
         ctr = 0;
     }
     void release() { released = true; e1.gateOff(); e2.gateOff(); }
@@ -216,7 +218,11 @@ public:
             }
             double l = 0, r = 0;
             bool ended = false;
-            if (p.mode != emClassic)
+            if (p.mode == emFreeze || p.mode == emResynth)
+            {
+                ended = renderSpectral (p, s, rate, loop, lpA, lpB, l, r);
+            }
+            else if (p.mode != emClassic)
             {
                 ended = renderGrains (p, s, rate, loop, lpA, lpB, l, r);
             }
@@ -342,6 +348,104 @@ private:
         else if (timePos >= regB || timePos < regA - 1.0) timeEnded = true;
         return timeEnded && ! any;
     }
+    // lukukohta (lähteen näyte) ja ajan eteneminen: yhteinen rakeille ja spektrimoottoreille
+    double readPos (const Params& p, const Sample& s, bool loop, double lpA, double lpB) const
+    {
+        double rp = timePos + (double) p.scan * s.length;
+        const double A = loop ? lpA : regA, B = loop ? lpB : regB, W = std::max (1.0, B - A);
+        if (rp >= B || rp < A) rp = A + std::fmod (std::fmod (rp - A, W) + W, W);
+        return rp;
+    }
+    void advanceTime (const Params& p, double srcPerOut, bool loop, double lpA, double lpB)
+    {
+        timePos += tdir * p.speed * srcPerOut;
+        if (loop)
+        {
+            const double W = lpB - lpA;
+            if (p.loopMode == lpPingPong)
+            {
+                if (timePos >= lpB) { timePos = 2.0 * lpB - timePos; tdir = -tdir; }
+                else if (timePos < lpA) { timePos = 2.0 * lpA - timePos; tdir = -tdir; }
+            }
+            else if (W > 1.0) { if (timePos >= lpB) timePos -= W; else if (timePos < lpA) timePos += W; }
+        }
+        else if (timePos >= regB || timePos < regA - 1.0) timeEnded = true;
+    }
+    // FREEZE ja RESYNTH: yksi ulostulonäyte (mono -> molemmat kanavat; RESYNTHissä parilliset / parittomat osasävelet levitetään)
+    bool renderSpectral (const Params& p, const Sample& s, double rate, bool loop, double lpA, double lpB, double& l, double& r)
+    {
+        const Spectral* sp = s.spec.get();
+        const double srcPerOut = s.rate / fs;
+        if (sp == nullptr || sp->frames < 2) { l = r = 0.0; return true; }
+        const double ratio = rate / srcPerOut;   // sävelsuhde
+        if (p.mode == emFreeze)
+        {
+            if (fz.needHop())
+            {
+                const double rp = readPos (p, s, loop, lpA, lpB);
+                fz.hop (*sp, rp / kSpecHop, ratio, fs, p.blur, p.shimmer);
+            }
+            const float v = fz.next();
+            l = r = v;
+        }
+        else
+        {
+            if (rs.sliceLeft <= 0.0)
+            {
+                const double rp = readPos (p, s, loop, lpA, lpB);
+                const int f = std::clamp ((int) std::lround (rp / kSpecHop), 0, sp->frames - 1);
+                const double root = s.rootHz > 20.0 ? s.rootHz : 220.0;
+                const int n = std::clamp (p.rsPartials, 1, kPeaks);
+                for (int i = 0; i < kPeaks; ++i)
+                {
+                    double hz = sp->pkHz[(size_t) f * kPeaks + (size_t) i], a = sp->pkAmp[(size_t) f * kPeaks + (size_t) i];
+                    if (i >= n || hz <= 0.0) { rs.tAmp[(size_t) i] = 0.0; continue; }
+                    if (p.rsStretch != 0.0f) hz = root * std::pow (hz / root, 1.0 + p.rsStretch);
+                    hz *= ratio;
+                    if (hz > 0.45 * fs) a = 0.0;
+                    rs.tHz[(size_t) i] = hz; rs.tAmp[(size_t) i] = a;
+                    if (rs.amp[(size_t) i] < 1e-4) rs.hz[(size_t) i] = hz;   // hiljainen oskillaattori hyppää suoraan
+                }
+                rs.sliceLeft = p.rsSlice > 0.001f ? p.rsSlice * fs : kSpecHop / srcPerOut;
+            }
+            rs.sliceLeft -= 1.0;
+            const double kG = 1.0 - std::exp (-1.0 / std::max (1.0, p.rsGlide * fs));
+            const double kA = 1.0 - std::exp (-1.0 / std::max (1.0, (0.005 + 0.5 * p.blur) * fs));
+            const int n = std::clamp (p.rsPartials, 1, kPeaks);
+            double sl = 0, sr = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                double& a = rs.amp[(size_t) i];
+                a += (rs.tAmp[(size_t) i] - a) * kA;
+                rs.hz[(size_t) i] += (rs.tHz[(size_t) i] - rs.hz[(size_t) i]) * kG;
+                if (a < 1e-5) continue;
+                const double dt = rs.hz[(size_t) i] / fs;
+                double& ph = rs.ph[(size_t) i];
+                ph += dt; ph -= std::floor (ph);
+                double v;
+                switch (p.rsWave)
+                {
+                    case 1: v = 1.0 - 4.0 * std::abs (ph - 0.5); break;                                       // kolmio
+                    case 2: v = 2.0 * ph - 1.0 - polyBlep (ph, dt); v *= 0.7; break;                          // saha
+                    case 3: v = (ph < 0.5 ? 1.0 : -1.0) + polyBlep (ph, dt) - polyBlep (std::fmod (ph + 0.5, 1.0), dt); v *= 0.6; break;   // kantti
+                    default: v = fastSin (ph); break;
+                }
+                v *= a;
+                if (i & 1) { sl += 0.8 * v; sr += 1.2 * v; } else { sl += 1.2 * v; sr += 0.8 * v; }
+            }
+            l = sl; r = sr;
+        }
+        advanceTime (p, srcPerOut, loop, lpA, lpB);
+        timeEnded = false;   // spektrimoottorit eivät lopu ajan mukaan: lukukohta kiertää soittoalueella
+        return false;
+    }
+    static double polyBlep (double t, double dt)
+    {
+        if (dt <= 0.0) return 0.0;
+        if (t < dt) { t /= dt; return t + t - t * t - 1.0; }
+        if (t > 1.0 - dt) { t = (t - 1.0) / dt; return t * t + t + t + 1.0; }
+        return 0.0;
+    }
     void spawn (double src, double rt, int len, double gL, double gR)
     {
         if (len < 2) return;
@@ -361,6 +465,7 @@ private:
     std::array<Grain, 48> grains {};
     double timePos = 0.0, nextGrain = 0.0, grainNorm = 1.0; int tdir = 1; bool timeEnded = false;
     Rng rng;
+    FreezeState fz; ResynthState rs;
 };
 
 // ---------------------------------------------------------------------------

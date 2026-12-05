@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include "Sampler.h"   // kirjasto: ksamp::analyze (sävelkorkeus)
+#include "Spectrum.h"
 
 namespace tk
 {
@@ -36,6 +37,8 @@ struct Sample
     std::vector<float> overview;
     // STRETCH: perusjaksojen merkit (näyte-indeksit, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
     std::vector<int> marks;
+    // FREEZE / RESYNTH: spektrianalyysi (enintään 60 s)
+    std::shared_ptr<Spectral> spec;
     // lähin merkki kohtaan pos (indeksi marks-taulukkoon)
     int markNear (double pos) const
     {
@@ -171,6 +174,7 @@ inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::
     float pk = 0; for (int c = 0; c < 2; ++c) for (auto v : s->ch[c]) pk = std::max (pk, std::abs (v));
     s->peak = pk;
     s->marks = pitchMarks (s->ch[0], s->ch[1], s->length, rate, s->rootHz);
+    s->spec = analyzeSpectrum (s->ch[0], s->ch[1], s->length, rate);
     s->overview.assign (1024, 0.0f);
     for (int i = 0; i < s->length; ++i)
     {

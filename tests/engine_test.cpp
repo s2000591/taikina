@@ -85,6 +85,19 @@ int main()
         }
         return fs / bl;
     };
+    // perustaajuus spektrin voimakkaimmasta huipusta 80-700 Hz (Goertzel 0,5 Hz:n välein, 0,5 s ikkuna)
+    auto peakHz = [&] (const std::vector<float>& x, double t0)
+    {
+        const int a = (int) (t0 * fs), N = (int) (0.5 * fs); double best = 0, bf = 0;
+        for (double hz = 80.0; hz < 700.0; hz += 0.5)
+        {
+            const double w = 2.0 * std::cos (2 * tk::kPi * hz / fs); double s1 = 0, s2 = 0;
+            for (int i = 0; i < N; ++i) { const double win = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N); const double s0 = x[(size_t) (a + i)] * win + w * s1 - s2; s2 = s1; s1 = s0; }
+            const double p = s1 * s1 + s2 * s2 - w * s1 * s2;
+            if (p > best) { best = p; bf = hz; }
+        }
+        return bf;
+    };
     auto endOf = [&] (const std::vector<float>& x) { double pk = 0; for (auto v : x) pk = std::max (pk, (double) std::abs (v)); size_t last = 0; for (size_t i = 0; i < x.size(); ++i) if (std::abs (x[i]) > 0.01 * pk) last = i; return last / fs; };
     auto centroid = [&] (const std::vector<float>& x, double t0)
     {
@@ -122,6 +135,32 @@ int main()
         double late = 0, pk = 0; bool gf = true;
         for (size_t i = 0; i < g.size(); ++i) { gf &= std::isfinite (g[i]); pk = std::max (pk, (double) std::abs (g[i])); if (i > (size_t) (2.5 * fs)) late = std::max (late, (double) std::abs (g[i])); }
         check (gf && late > 0.2 * pk && pk < 2.0, "GRAIN: SPEED 0 soi 2,5 s:n jälkeen (" + std::to_string (late / pk) + "), huippu " + std::to_string (pk));
+    }
+    // --- FREEZE ja RESYNTH: jäätynyt sävy soi, sävelkorkeus seuraa kosketinta, taso lähellä alkuperäistä
+    {
+        auto st = violinish (44100.0, 2.0, off);
+        check (st->spec && st->spec->frames > 150, "spektrianalyysi: " + std::to_string (st->spec ? st->spec->frames : 0) + " kehystä");
+        tk::Engine e3; e3.prepare (fs); e3.setSample (st.get());
+        tk::Params q; q.mode = tk::emFreeze; q.speed = 0.0f; q.scan = 0.5f; q.cutoff = 20000.0f; q.velAmp = 0.0f; e3.setParams (q);
+        auto a = play (e3, 57, 2.5, fs);
+        double rmsF = 0; for (int i = (int) (1.0 * fs); i < (int) (2.0 * fs); ++i) rmsF += a[(size_t) i] * a[(size_t) i]; rmsF = std::sqrt (rmsF / fs);
+        double rmsS = 0; for (int i = (int) (0.9 * 44100); i < (int) (1.1 * 44100); ++i) rmsS += st->ch[0][(size_t) i] * st->ch[0][(size_t) i]; rmsS = std::sqrt (rmsS / (0.2 * 44100));
+        const double fF = peakHz (a, 1.5);
+        bool fin = true; for (auto v : a) fin &= std::isfinite (v);
+        check (fin && std::abs (fF - 220.0) < 6.0 && rmsF > 0.4 * rmsS && rmsF < 2.0 * rmsS, "FREEZE: sävel " + std::to_string (fF) + " Hz, taso " + std::to_string (20 * std::log10 (rmsF / rmsS)) + " dB alkuperäiseen");
+        e3.allNotesOff (true);
+        auto b = play (e3, 64, 2.0, fs);
+        e3.allNotesOff (true);
+        check (std::abs (peakHz (b, 1.2) - 329.6) < 6.0, "FREEZE +7 st: " + std::to_string (peakHz (b, 1.2)) + " Hz (E4 329,6)");
+        q.mode = tk::emResynth; q.rsPartials = 24; e3.setParams (q);
+        auto c = play (e3, 57, 1.5, fs);
+        double rmsR = 0; for (int i = (int) (0.5 * fs); i < (int) (1.3 * fs); ++i) rmsR += c[(size_t) i] * c[(size_t) i]; rmsR = std::sqrt (rmsR / (0.8 * fs));
+        bool fc = true; for (auto v : c) fc &= std::isfinite (v);
+        check (fc && std::abs (peakHz (c, 0.8) - 220.0) < 6.0 && rmsR > 0.3 * rmsS && rmsR < 3.0 * rmsS, "RESYNTH 24 osasäveltä: sävel " + std::to_string (peakHz (c, 0.8)) + " Hz, taso " + std::to_string (20 * std::log10 (rmsR / rmsS)) + " dB");
+        q.rsWave = 2; q.rsStretch = 0.3f; e3.setParams (q);
+        auto d = play (e3, 57, 1.0, fs);
+        bool fd = true; double pd = 0; for (auto v : d) { fd &= std::isfinite (v); pd = std::max (pd, (double) std::abs (v)); }
+        check (fd && pd > 0.01 && pd < 3.0, "RESYNTH saha + STRETCH: soi, huippu " + std::to_string (pd));
     }
     std::printf ("%d virhettä\n", fails);
     return fails;

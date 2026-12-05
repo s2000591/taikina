@@ -37,6 +37,7 @@ inline const Names& filterNames()
     static const Names n = [] { Names v; for (int i = 0; i < kh::Suodin::tCount; ++i) v.push_back (kh::Suodin::name (i)); return v; }();
     return n;
 }
+inline const Names& waveNames() { static const Names n { "SINE", "TRI", "SAW", "SQUARE" }; return n; }
 inline const Names& offOnNames() { static const Names n { "OFF", "ON" }; return n; }
 
 inline const std::vector<Def>& defs()
@@ -77,6 +78,20 @@ inline const std::vector<Def>& defs()
           "Ajan kulku samplessa sävelestä riippumatta: 100 % = alkuperäinen nopeus, 50 % = kaksi kertaa pidempi, 0 % = paikallaan (jäädytetty kohta), negatiivinen = takaperin." },
         { "formant", "ENGINE", "FORMANT", -24, 24, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.formant = v; },
           "STRETCH: äänen värin (formanttien) siirto sävelestä erikseen. 0 = luonnollinen (vokaali ei muutu pikkuoravaksi), + = pienempi kaikukoppa, − = suurempi. Toimii sävelkorkeisella samplella." },
+        { "blur", "ENGINE", "BLUR", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.blur = v; },
+          "FREEZE: spektri muuttuu hitaasti, kun lukukohta liikkuu (sumea, unenomainen). RESYNTH: osasävelten voimakkuuden pehmennys." },
+        { "shimmer", "ENGINE", "SHIMMER", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.shimmer = v; },
+          "FREEZE: osasävelten vaiheisiin satunnaisuutta: 0 = tasainen, puhdas jäätynyt sävy, isompi = huojuva, kuoromainen, kohisevampi." },
+        { "rsPartials", "ENGINE", "PARTIALS", 1, 64, 24, 0, fmInt, nullptr, [] (Params& p, float v) { p.rsPartials = toI (v); },
+          "RESYNTH: oskillaattorien määrä = voimakkaimmat osasävelet (Panharmoniumissa 1-33). Pieni määrä = urkumainen, lasinen; suuri = lähempänä alkuperäistä." },
+        { "rsWave", "ENGINE", "WAVE", 0, 3, 0, 0, fmChoice, &waveNames(), [] (Params& p, float v) { p.rsWave = toI (v); },
+          "RESYNTH: oskillaattorien aallonmuoto. SINE = puhdas uudelleensynteesi, TRI / SAW / SQUARE = karkea, syntikkamainen spektri." },
+        { "rsGlide", "ENGINE", "GLIDE", 0, 2, 0.05f, 0.2f, fmSec, nullptr, [] (Params& p, float v) { p.rsGlide = v; },
+          "RESYNTH: osasävelten liuku uuteen taajuuteen, kun spektri vaihtuu (moniääninen glide)." },
+        { "rsStretch", "ENGINE", "STRETCH", -1, 1, 0, 0, fmBi, nullptr, [] (Params& p, float v) { p.rsStretch = v; },
+          "RESYNTH: osasävelten välien venytys perussävelestä: 0 = harmoninen, + = kellomainen, − = puristettu." },
+        { "rsSlice", "ENGINE", "SLICE", 0, 2, 0, 0.25f, fmSec, nullptr, [] (Params& p, float v) { p.rsSlice = v; },
+          "RESYNTH: analyysi päivitetään vain näin usein (0 = jatkuvasti). Pitkä slice ja liikkuva lukukohta = rytmisiä sointujen vaihdoksia." },
         { "grSize", "ENGINE", "SIZE", 0.003f, 1.0f, 0.08f, 0.08f, fmSec, nullptr, [] (Params& p, float v) { p.grSize = v; }, "Rakeen pituus." },
         { "grDensity", "ENGINE", "DENSITY", 0.5f, 200, 30, 20, fmInt, nullptr, [] (Params& p, float v) { p.grDensity = v; }, "Rakeita sekunnissa (äänissä erikseen)." },
         { "grSpray", "ENGINE", "SPRAY", 0, 2, 0.02f, 0.2f, fmSec, nullptr, [] (Params& p, float v) { p.grSpray = v; }, "Rakeiden paikan hajonta lukukohdan ympärillä." },
