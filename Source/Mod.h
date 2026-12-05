@@ -24,12 +24,20 @@ enum LfoType { ltSine = 0, ltTri, ltSawUp, ltSawDown, ltSquare, ltSH, ltDrift, l
 enum ModSrc { msOff = 0, msEnv1, msEnv2, msEnv3, msLfo1, msLfo2, msLfo3, msVel, msNote, msWheel, msAT, msRandom,
               msMacro1, msMacro2, msMacro3, msMacro4, msCount };
 enum ModDst { mdOff = 0, mdPitch, mdScan, mdSpeed, mdFormant, mdStart, mdCutoff, mdReso, mdDrive, mdChar, mdAmp, mdPan,
-              mdGrSize, mdGrDensity, mdGrSpray, mdGrPitchRnd, mdBlur, mdShimmer, mdPartials, mdStretch, mdCount };
+              mdGrSize, mdGrDensity, mdGrSpray, mdGrPitchRnd, mdBlur, mdShimmer, mdPartials, mdStretch,
+              mdFx1A, mdFx1Mix, mdFx2A, mdFx2Mix, mdFx3A, mdFx3Mix, mdFx4A, mdFx4Mix, mdCount };   // FX-kohteet: vain globaalit lähteet
 constexpr int kEnvs = 3, kLfos = 3, kRows = 8, kMacros = 4, kSteps = kfx::Askeleet::kMax;
 
 struct EnvP { int type = etAdsr; Adsr adsr; float x1 = 0.5f, x2 = 0.0f; bool loop = false; };
 struct LfoP { int type = ltSine; float rate = 2.0f; int sync = 0; bool retrig = false; float fade = 0.0f, x1 = 0.5f, x2 = 0.0f; int steps = 16; float glide = 0.0f; };
 struct MatRow { int src = msOff, dst = mdOff, via = msOff; float amt = 0.0f; };
+
+// efektipaikat (Efektit.h): tyyppi ja kolme yleistä säädintä + MIX
+enum FxType { fxOff = 0, fxDrive, fxChorus, fxEnsemble, fxFlanger, fxDelay, fxTape, fxGrainDelay, fxRoom, fxHall, fxPlate,
+              fxBloom, fxBlackHole, fxSpectral, fxComp, fxEq, fxShift, fxGate, fxCount };
+constexpr int kFxSlots = 4;
+struct FxP { int type = fxOff; float a = 0.5f, b = 0.5f, c = 0.5f, mix = 0.3f; };
+inline bool globalSrc (int s) { return s == msOff || (s >= msLfo1 && s <= msLfo3) || s == msWheel || s == msAT || (s >= msMacro1 && s <= msMacro4); }
 
 // tahdistus: iskuja (neljäsosia) per jakso; 0 = vapaa (Hz)
 inline double syncBeats (int i)

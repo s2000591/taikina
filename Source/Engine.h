@@ -51,6 +51,7 @@ struct Params
     std::array<LfoP, kLfos> lfo {};
     std::array<MatRow, kRows> mat {};
     std::array<float, kMacros> macro {};
+    std::array<FxP, kFxSlots> fx { { FxP {}, FxP {}, FxP {}, FxP { fxHall, 0.6f, 0.45f, 0.5f, 0.2f } } };
     float level = 0.0f, pan = 0.0f, velAmp = 0.7f;   // dB, -1..1
     int polyphony = 16;
 };
@@ -518,6 +519,7 @@ public:
         (void) ksamp::SincTable::get();
     }
     void setParams (const Params& p) { params = p; }
+    const Params& getParams() const { return params; }
     void setSample (const Sample* s) { sample = s; }
     const Sample* getSample() const { return sample; }
 
@@ -559,6 +561,22 @@ public:
     void setTransport (double bpm, double ppq, bool playing) { tempo = bpm > 1.0 ? bpm : 120.0; ppqPos = ppq; hostPlaying = playing; done = 0; }
     kfx::Askeleet& steps (int k) { return seqs[(size_t) std::clamp (k, 0, kLfos - 1)]; }
     double lfoValue (int k) const { return lfos[(size_t) std::clamp (k, 0, kLfos - 1)].value(); }
+    // FX-kohteiden modulaatio (globaalit lähteet: LFO:t ilman äänikohtaista FADEa, pyörä, kanava-aftertouch, makrot)
+    void fxMods (double* out) const   // kFxSlots * 2: A, MIX
+    {
+        for (int i = 0; i < kFxSlots * 2; ++i) out[i] = 0.0;
+        auto val = [this] (int s)
+        {
+            if (s >= msLfo1 && s <= msLfo3) return lfos[(size_t) (s - msLfo1)].value();
+            if (s == msWheel) return mw;
+            if (s == msAT) return at;
+            if (s >= msMacro1 && s <= msMacro4) return (double) params.macro[(size_t) (s - msMacro1)];
+            return 0.0;
+        };
+        for (const auto& m : params.mat)
+            if (m.dst >= mdFx1A && m.dst < mdCount && globalSrc (m.src) && m.src != msOff && m.amt != 0.0f)
+                out[m.dst - mdFx1A] += val (m.src) * m.amt * (m.via != msOff ? (globalSrc (m.via) ? val (m.via) : 0.0) : 1.0);
+    }
     double lfoPhase (int k) const { return lfos[(size_t) std::clamp (k, 0, kLfos - 1)].phase(); }
     void allNotesOff (bool hard) { for (auto& v : voices) { if (hard) v.kill(); else v.release(); } }
     int activeVoices() const { int a = 0; for (auto& v : voices) a += v.isOff() ? 0 : 1; return a; }

@@ -40,6 +40,8 @@ void TaikinaProcessor::prepareToPlay (double sampleRate, int)
     engine->setParams (readParams());
     engine->prepare (sampleRate);
     safety.prepare (sampleRate);
+    rate = sampleRate;
+    syncFx (true);
     prepared = true;
 }
 
@@ -68,6 +70,7 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine->setParams (readParams());
     for (int k = 0; k < tk::kLfos; ++k)
         for (int i = 0; i < tk::kSteps; ++i) engine->steps (k).setStep (i, steps[(size_t) k][(size_t) i].load (std::memory_order_relaxed));
+    tk::FxCtx fxCtx;
     {
         double bpm = 120.0, ppq = 0.0; bool playing = false;
         if (auto* ph = getPlayHead())
@@ -78,6 +81,7 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 playing = pos->getIsPlaying();
             }
         engine->setTransport (bpm, ppq, playing);
+        fxCtx.bpm = bpm; fxCtx.ppq = playing ? ppq : -1.0;
     }
     float* L = buffer.getWritePointer (0);
     float* R = buffer.getWritePointer (1);
@@ -99,6 +103,22 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         else if (m.isAllNotesOff() || m.isAllSoundOff()) engine->allNotesOff (m.isAllSoundOff());
     }
     if (cursor < total) engine->render (L + cursor, R + cursor, total - cursor);
+    // efektipaikat sarjassa (matriisin FX-kohteet: globaalit lähteet)
+    {
+        const tk::Params& pr = engine->getParams();
+        double fm[tk::kFxSlots * 2]; engine->fxMods (fm);
+        for (int k = 0; k < tk::kFxSlots; ++k)
+        {
+            auto& sl = fx[(size_t) k];
+            const int v = sl.version.load (std::memory_order_acquire);
+            if (v != sl.seen) { sl.seen = v; sl.active = sl.pending.load (std::memory_order_acquire); }
+            if (sl.active == nullptr || sl.active->type != pr.fx[(size_t) k].type) continue;
+            tk::FxP fp = pr.fx[(size_t) k];
+            fp.a = (float) juce::jlimit (0.0, 1.0, fp.a + fm[2 * k]); fp.mix = (float) juce::jlimit (0.0, 1.0, fp.mix + fm[2 * k + 1]);
+            sl.active->set (fp, fxCtx);
+            sl.active->process (L, R, total, fxCtx);
+        }
+    }
     voicesLit.store (engine->activeVoices());
     for (int k = 0; k < tk::kLfos; ++k) { lfoShown[k].store ((float) engine->lfoValue (k), std::memory_order_relaxed); lfoPhaseShown[k].store ((float) engine->lfoPhase (k), std::memory_order_relaxed); }
     safety.process (L, R, total);   // kuulon turvaketju: aina viimeisenä
@@ -147,8 +167,41 @@ void TaikinaProcessor::rebuildNow()
     publish (tk::build (origL, origR, origCh, origRate, origName.toStdString(), builtWith, origRootHz));
 }
 
+void TaikinaProcessor::syncFx (bool force)
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    for (int k = 0; k < tk::kFxSlots; ++k)
+    {
+        auto& sl = fx[(size_t) k];
+        const int t = juce::roundToInt (apvts.getRawParameterValue ("fx" + juce::String (k + 1) + "type")->load());
+        if (! force && t == sl.builtType) continue;
+        sl.builtType = t;
+        auto u = tk::makeFx (t, rate, (uint32_t) (k + 1));
+        if (sl.owned) fxGrave.emplace_back (std::move (sl.owned), now);
+        sl.owned = std::move (u);
+        sl.pending.store (sl.owned.get(), std::memory_order_release);
+        sl.version.fetch_add (1, std::memory_order_acq_rel);
+    }
+    while (! fxGrave.empty() && now - fxGrave.front().second > 1000) fxGrave.pop_front();
+}
+
+void TaikinaProcessor::swapFx (int a, int b)
+{
+    if (a < 0 || b < 0 || a >= tk::kFxSlots || b >= tk::kFxSlots || a == b) return;
+    for (auto* suf : { "type", "a", "b", "c", "mix" })
+    {
+        auto* pa = apvts.getParameter ("fx" + juce::String (a + 1) + suf);
+        auto* pb = apvts.getParameter ("fx" + juce::String (b + 1) + suf);
+        const float va = pa->getValue(), vb = pb->getValue();
+        pa->beginChangeGesture(); pa->setValueNotifyingHost (vb); pa->endChangeGesture();
+        pb->beginChangeGesture(); pb->setValueNotifyingHost (va); pb->endChangeGesture();
+    }
+    syncFx (false);
+}
+
 void TaikinaProcessor::timerCallback()
 {
+    if (prepared) syncFx (false);
     // FLATTEN-säätimet: rakennetaan uudelleen, kun arvo on pysynyt 250 ms (vedettäessä ei joka liikkeellä)
     const auto o = flattenOpts();
     const bool changed = o.on != builtWith.on || (o.on && (std::abs (o.amount - builtWith.amount) > 1e-4 || std::abs (o.keepAttackMs - builtWith.keepAttackMs) > 0.01));

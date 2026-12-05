@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 #include "Engine.h"
+#include "Efektit.h"
 #include "Params.h"
 #include "SafetyChain.h"
 
@@ -44,7 +45,9 @@ public:
     std::shared_ptr<const tk::Sample> currentSample() const { return published; }
     juce::File samplePath;
     juce::String autoLoop();                            // AUTO LOOP: hakee saumattomat kohdat ja asettaa LOOP START / END
-    void rebuildNow();                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
+    void rebuildNow();
+    void syncFx (bool force);                            // efektipaikat: uusi olio, kun tyyppi vaihtuu (viestisäie, ajastin kutsuu)
+    void swapFx (int a, int b);                          // efektipaikkojen järjestys: vaihtaa kahden paikan kaikki arvot                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
     std::atomic<int> sampleVersion { 0 };               // kasvaa, kun sample vaihtuu (käyttöliittymä)
     std::atomic<int> voicesLit { 0 };
 
@@ -79,6 +82,16 @@ private:
     tk::FlattenOpts builtWith;
     juce::uint32 flatChangedAt = 0;
     int themeIdx = 0;
+    // efektit: viestisäie omistaa, äänisäie vaihtaa versionumeron muuttuessa
+    struct FxSlot
+    {
+        std::unique_ptr<tk::FxUnit> owned; int builtType = -1;
+        std::atomic<tk::FxUnit*> pending { nullptr }; std::atomic<int> version { 0 };
+        tk::FxUnit* active = nullptr; int seen = -1;    // äänisäie
+    };
+    std::array<FxSlot, tk::kFxSlots> fx;
+    std::deque<std::pair<std::unique_ptr<tk::FxUnit>, juce::uint32>> fxGrave;   // vanhat vapautetaan 1 s:n päästä
+    double rate = 48000.0;
     juce::AudioFormatManager formats;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaikinaProcessor)

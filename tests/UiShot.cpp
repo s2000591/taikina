@@ -106,6 +106,18 @@ int main (int argc, char** argv)
         bool fin = true; for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) fin &= std::isfinite (a.getSample (c, i));
         check (fin && a.getMagnitude (0, 0, a.getNumSamples()) > 0.01f, "soitto modulaatiolla (BOUNCE, STEP SEQ, PENDULUM, matriisi): ääntä tulee");
     }
+    setV ("fx1type", tk::fxDrive); setV ("fx2type", tk::fxChorus); setV ("fx3type", tk::fxDelay); setV ("fx3a", 0.55f);
+    setV ("m4src", tk::msMacro2); setV ("m4dst", tk::mdFx4Mix); setV ("m4amt", 0.3f);
+    p.syncFx (false);
+    {
+        auto a = render (p, 2.0, 57);
+        bool fin = true; for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) fin &= std::isfinite (a.getSample (c, i));
+        check (fin && a.getMagnitude (0, 0, a.getNumSamples()) > 0.01f, "efektiketju (DRIVE, CHORUS, DELAY, HALL): soi");
+    }
+    p.swapFx (0, 2);
+    check (juce::roundToInt (p.apvts.getRawParameterValue ("fx1type")->load()) == tk::fxDelay && juce::roundToInt (p.apvts.getRawParameterValue ("fx3type")->load()) == tk::fxDrive
+           && std::abs (p.apvts.getRawParameterValue ("fx1a")->load() - 0.55f) < 1e-3f, "efektipaikkojen siirto vaihtaa tyypit ja arvot");
+    shot ("ui_fx.png", 2);
     std::printf ("%d virhettä\n", fails);
     return fails;
 }

@@ -33,6 +33,7 @@ public:
     bool bi = false;         // 0..1-arvo näytetään -100..+100
     int page = 0;            // sivu (0 = MAIN, 1 = MOD)
     bool shown = true;       // dynaaminen näkyvyys (tyypin mukaan)
+    std::function<juce::String (float)> fmt;   // arvon näyttö tyypin mukaan (tyhjä = oletus)
 private:
     float value() const;
     void setValue (float v);
@@ -137,10 +138,11 @@ private:
     std::vector<std::unique_ptr<tkui::Row>> rows;
     struct Section { juce::String name; juce::Rectangle<int> r; int area; int page; };
     std::vector<Section> sections;
-    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" };
+    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" };
+    std::vector<std::unique_ptr<juce::TextButton>> moveBtns;   // efektipaikan siirto vasemmalle / oikealle
     std::vector<std::unique_ptr<tkui::LfoView>> lfoViews;
     std::vector<std::unique_ptr<tkui::EnvView>> envViews;
-    int dynTypes[6] { -1, -1, -1, -1, -1, -1 };
+    int dynTypes[10] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String statusText; juce::uint32 statusAt = 0;
     int seenVersion = -1, seenVoices = -1;

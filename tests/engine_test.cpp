@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <string>
 #include "Engine.h"
+#include "Efektit.h"
+#include "ParamDefs.h"
 
 static int fails = 0;
 static void check (bool ok, const std::string& what) { std::printf ("  %s   %s\n", ok ? "ok  " : "FAIL", what.c_str()); if (! ok) ++fails; }
@@ -294,6 +296,48 @@ int main()
         int cycles = 0; double pv = 0; bool up = true;
         for (int i = 0; i < (int) fs; ++i) { const double v = g.tick(); if (up && v < pv) { ++cycles; up = false; } else if (! up && v > pv) up = true; pv = v; }
         check (cycles >= 6 && cycles <= 12, "ENV ADSR LOOP: " + std::to_string (cycles) + " kierrosta sekunnissa");
+    }
+    // ===================== EFEKTIT
+    {
+        bool allOk = true; std::string info;
+        const int n = (int) (2.0 * fs);
+        for (int t = 1; t < tk::fxCount; ++t)
+        {
+            auto u = tk::makeFx (t, fs, 3);
+            if (! u) { allOk = false; info += " " + std::to_string (t) + "(null)"; continue; }
+            tk::FxP p; p.type = t; p.a = 0.6f; p.b = 0.6f; p.c = 0.6f; p.mix = 0.5f;
+            tk::FxCtx c; c.bpm = 120.0; c.ppq = 0.0;
+            u->set (p, c);
+            std::vector<float> L ((size_t) n), R ((size_t) n);
+            for (int i = 0; i < n / 4; ++i) L[(size_t) i] = R[(size_t) i] = (float) (0.3 * std::sin (2 * tk::kPi * 220.0 * i / fs) * std::sin (2 * tk::kPi * 3.0 * i / fs));
+            const std::vector<float> in = L;
+            for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); c.ppq = i / fs * 2.0; u->set (p, c); u->process (L.data() + i, R.data() + i, m, c); }
+            double pk = 0, diff = 0, tail = 0; bool fin = true;
+            for (int i = 0; i < n; ++i)
+            {
+                fin &= std::isfinite (L[(size_t) i]) && std::isfinite (R[(size_t) i]);
+                pk = std::max (pk, (double) std::abs (L[(size_t) i]));
+                diff += std::abs (L[(size_t) i] - in[(size_t) i]);
+                if (i > n / 4 + (int) (0.1 * fs)) tail = std::max (tail, (double) std::abs (L[(size_t) i]));
+            }
+            const bool needTail = t == tk::fxDelay || t == tk::fxTape || t == tk::fxGrainDelay || (t >= tk::fxRoom && t <= tk::fxSpectral);
+            const bool ok = fin && pk < 3.0 && diff > 1.0 && (! needTail || tail > 1e-3);
+            if (! ok) { allOk = false; info += " " + std::string (tk::fxTypeNames()[(size_t) t]) + "(pk " + std::to_string (pk) + " diff " + std::to_string (diff) + " tail " + std::to_string (tail) + ")"; }
+        }
+        check (allOk, "efektit (17): soivat, rajoissa, kaiuilla häntä" + info);
+        // EQ LOW +12 dB nostaa bassoa
+        auto eq = tk::makeFx (tk::fxEq, fs); tk::FxP ep; ep.type = tk::fxEq; ep.a = 1.0f; ep.b = 0.5f; ep.c = 0.5f; eq->set (ep, {});
+        std::vector<float> L ((size_t) fs), R ((size_t) fs);
+        for (int i = 0; i < (int) fs; ++i) L[(size_t) i] = R[(size_t) i] = (float) (0.1 * std::sin (2 * tk::kPi * 50.0 * i / fs));
+        eq->process (L.data(), R.data(), (int) fs, {});
+        double pk = 0; for (int i = (int) (0.5 * fs); i < (int) fs; ++i) pk = std::max (pk, (double) std::abs (L[(size_t) i]));
+        check (pk > 0.3 && pk < 0.45, "EQ LOW +12 dB: 50 Hz 0,1 -> " + std::to_string (pk));
+        // matriisi: MACRO 2 -> FX 3 MIX (globaali kohde)
+        tk::Engine e; e.prepare (fs); tk::Params q; q.macro[1] = 0.5f; q.mat[0] = { tk::msMacro2, tk::mdFx3Mix, tk::msOff, 0.8f };
+        q.mat[1] = { tk::msVel, tk::mdFx1A, tk::msOff, 1.0f };   // äänikohtainen lähde: ei vaikutusta efektiin
+        e.setParams (q);
+        double fm[tk::kFxSlots * 2]; e.fxMods (fm);
+        check (std::abs (fm[5] - 0.4) < 1e-6 && fm[0] == 0.0, "MACRO 2 -> FX 3 MIX: +" + std::to_string (fm[5]) + ", VELOCITY -> FX 1 A ohitetaan");
     }
     std::printf ("%d virhettä\n", fails);
     return fails;

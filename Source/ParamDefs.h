@@ -4,6 +4,7 @@
 // HUOM: tunnisteita ei saa muuttaa (tallennetut projektit), uudet valinnat aina listojen loppuun.
 #include <cmath>
 #include <string>
+#include <cstdio>
 #include <deque>
 #include <vector>
 #include "Engine.h"
@@ -45,7 +46,10 @@ inline const Names& lfoTypeNames() { static const Names n { "SINE", "TRIANGLE", 
 inline const Names& syncNames() { static const Names n { "OFF", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/32", "1/2 T", "1/4 T", "1/8 T", "1/16 T", "1/4 D", "1/8 D", "1/16 D" }; return n; }
 inline const Names& srcNames() { static const Names n { "-", "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3", "VELOCITY", "NOTE", "MOD WHEEL", "AFTERTOUCH", "RANDOM", "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4" }; return n; }
 inline const Names& dstNames() { static const Names n { "-", "PITCH", "SCAN", "SPEED", "FORMANT", "START", "CUTOFF", "RESO", "DRIVE", "CHARACTER", "AMP", "PAN",
-                                                        "GRAIN SIZE", "DENSITY", "SPRAY", "GRAIN PITCH RND", "BLUR", "SHIMMER", "PARTIALS", "STRETCH" }; return n; }
+                                                        "GRAIN SIZE", "DENSITY", "SPRAY", "GRAIN PITCH RND", "BLUR", "SHIMMER", "PARTIALS", "STRETCH",
+                                                        "FX 1 A", "FX 1 MIX", "FX 2 A", "FX 2 MIX", "FX 3 A", "FX 3 MIX", "FX 4 A", "FX 4 MIX" }; return n; }
+inline const Names& fxTypeNames() { static const Names n { "OFF", "DRIVE", "CHORUS", "ENSEMBLE", "FLANGER", "DELAY", "TAPE DELAY", "GRAIN DELAY", "ROOM", "HALL", "PLATE",
+                                                           "BLOOM", "BLACK HOLE", "SPECTRAL", "COMPRESSOR", "EQ", "FREQ SHIFT", "TRANCEGATE" }; return n; }
 
 // --- generoidut parametrit (verhot 2-3 lisäosat, LFO:t, matriisi, makrot): asettimet templateina (funktio-osoittimet)
 template <int K, int F> void setEnv (Params& p, float v)
@@ -66,6 +70,11 @@ template <int K, int F> void setRow (Params& p, float v)
     switch (F) { case 0: m.src = toI (v); break; case 1: m.amt = v; break; case 2: m.dst = toI (v); break; default: m.via = toI (v); break; }
 }
 template <int K> void setMacro (Params& p, float v) { p.macro[(size_t) K] = v; }
+template <int K, int F> void setFx (Params& p, float v)
+{
+    auto& f = p.fx[(size_t) K];
+    switch (F) { case 0: f.type = toI (v); break; case 1: f.a = v; break; case 2: f.b = v; break; case 3: f.c = v; break; default: f.mix = v; break; }
+}
 
 inline const char* keepStr (const std::string& x) { static std::deque<std::string> store; store.push_back (x); return store.back().c_str(); }
 
@@ -112,6 +121,18 @@ template <int K> void addRow (std::vector<Def>& d)
                    "Määrä. 100 %: PITCH ±24 st, SCAN koko sample, SPEED ±200 %, FORMANT ±24 st, START koko sample (nuotin alussa), CUTOFF ±8 oktaavia, AMP ±100 %, PAN koko alue, GRAIN SIZE ja DENSITY ±4 oktaavia, SPRAY 0,5 s, GRAIN PITCH RND 1200 c, PARTIALS ±64." });
     d.push_back ({ keepStr ("m" + n + "dst"), S, "TARGET", 0, mdCount - 1, 0, 0, fmChoice, &dstNames(), &setRow<K, 2>, "Kohde." });
     d.push_back ({ keepStr ("m" + n + "via"), S, "VIA", 0, msCount - 1, 0, 0, fmChoice, &srcNames(), &setRow<K, 3>, "Määrää skaalaava lähde (esim. MOD WHEEL: pyörä säätää LFO:n syvyyttä). - = ei skaalausta." });
+}
+template <int K> void addFx (std::vector<Def>& d)
+{
+    const std::string n = idx1 (K);
+    const char* S = keepStr ("FX " + n);
+    const FxP def = Params().fx[(size_t) K];
+    d.push_back ({ keepStr ("fx" + n + "type"), S, "TYPE", 0, fxCount - 1, (float) def.type, 0, fmChoice, &fxTypeNames(), &setFx<K, 0>,
+                   "Efekti tähän paikkaan (kirjastosta). Paikat ovat sarjassa 1 -> 4; järjestystä voi vaihtaa nuolilla. Isot kaiut varaavat muistia vasta valittaessa." });
+    d.push_back ({ keepStr ("fx" + n + "a"), S, "A", 0, 1, def.a, 0, fmPct, nullptr, &setFx<K, 1>, "Efektin ensimmäinen säädin (nimi tyypin mukaan). Matriisin kohde FX A." });
+    d.push_back ({ keepStr ("fx" + n + "b"), S, "B", 0, 1, def.b, 0, fmPct, nullptr, &setFx<K, 2>, "Efektin toinen säädin (nimi tyypin mukaan)." });
+    d.push_back ({ keepStr ("fx" + n + "c"), S, "C", 0, 1, def.c, 0, fmPct, nullptr, &setFx<K, 3>, "Efektin kolmas säädin (nimi tyypin mukaan)." });
+    d.push_back ({ keepStr ("fx" + n + "mix"), S, "MIX", 0, 1, def.mix, 0, fmPct, nullptr, &setFx<K, 4>, "Kuivan ja märän suhde. Matriisin kohde FX MIX." });
 }
 template <int K> void addMacro (std::vector<Def>& d)
 {
@@ -207,6 +228,7 @@ inline const std::vector<Def>& defs()
         addLfo<0> (d); addLfo<1> (d); addLfo<2> (d);
         addRow<0> (d); addRow<1> (d); addRow<2> (d); addRow<3> (d); addRow<4> (d); addRow<5> (d); addRow<6> (d); addRow<7> (d);
         addMacro<0> (d); addMacro<1> (d); addMacro<2> (d); addMacro<3> (d);
+        addFx<0> (d); addFx<1> (d); addFx<2> (d); addFx<3> (d);
         return d; }();
     return all;
 }
@@ -244,6 +266,55 @@ inline std::vector<RowView> lfoRows (int k, int type)
     }
     v.push_back ({ P + "retrig", "RETRIG" }); v.push_back ({ P + "fade", "FADE IN" });
     return v;
+}
+// efektipaikan rivit ja arvojen näyttö tyypin mukaan (field 1..3 = A..C); tyhjä teksti = oletusmuoto (%)
+inline std::vector<RowView> fxRows (int k, int type)
+{
+    const std::string P = "fx" + std::to_string (k + 1);
+    static const char* lab[fxCount][3] = {
+        { "", "", "" }, { "DRIVE", "TONE", "MODEL" }, { "MODE", "", "" }, { "AMOUNT", "", "" }, { "RATE", "DEPTH", "FEEDBACK" },
+        { "TIME", "FEEDBACK", "TONE" }, { "TIME", "FEEDBACK", "WEAR" }, { "TIME", "PITCH", "FEEDBACK" }, { "SIZE", "DECAY", "DAMPING" },
+        { "SIZE", "DECAY", "TONE" }, { "SIZE", "DECAY", "DAMPING" }, { "SIZE", "DECAY", "BLOOM" }, { "SIZE", "GRAVITY", "SWELL" },
+        { "DECAY", "SHIMMER", "BLUR" }, { "AMOUNT", "SPEED", "CHARACTER" }, { "LOW", "MID", "HIGH" }, { "SHIFT", "FEEDBACK", "SPREAD" },
+        { "RATE", "DEPTH", "PATTERN" } };
+    std::vector<RowView> v { { P + "type", "TYPE" } };
+    if (type <= fxOff || type >= fxCount) return v;
+    const char* ids[3] = { "a", "b", "c" };
+    for (int i = 0; i < 3; ++i) if (lab[type][i][0] != 0) v.push_back ({ P + ids[i], lab[type][i] });
+    if (type != fxEq) v.push_back ({ P + "mix", "MIX" });
+    return v;
+}
+inline std::string fxText (int type, int field, float x)
+{
+    char b[64]; b[0] = 0;
+    auto sec = [&] (double s) { if (s < 1.0) std::snprintf (b, sizeof b, "%d ms", (int) std::lround (s * 1000.0)); else std::snprintf (b, sizeof b, "%.1f s", s); };
+    auto bi = [&] (double v) { std::snprintf (b, sizeof b, "%+d", (int) std::lround (v * 100.0)); };
+    auto db = [&] (double v) { std::snprintf (b, sizeof b, "%+.1f dB", v); };
+    switch (type)
+    {
+        case fxDrive: if (field == 2) bi (x * 2.0 - 1.0); else if (field == 3) { static const char* m[] = { "TAPE", "TUBE", "TRANSFORMER", "CONSOLE" }; return m[std::clamp ((int) (x * 3.999f), 0, 3)]; } break;
+        case fxChorus: if (field == 1) { static const char* m[] = { "I", "II", "I + II" }; return m[std::clamp ((int) (x * 2.999f), 0, 2)]; } break;
+        case fxFlanger: if (field == 1) std::snprintf (b, sizeof b, "%.2f Hz", 0.02 * std::pow (250.0, (double) x)); else if (field == 3) bi (x * 2.0 - 1.0); break;
+        case fxDelay: case fxTape:
+            if (field == 1) { static const char* n[] = { "1/16", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2", "1/2 D", "1 BAR" }; return n[std::clamp ((int) std::lround (x * 9.0f), 0, 9)]; }
+            if (field == 3 && type == fxDelay) { const double hz = 1000.0 * std::pow (18.0, (double) x); std::snprintf (b, sizeof b, hz >= 10000 ? "%.0f kHz" : "%.1f kHz", hz / 1000.0); }
+            break;
+        case fxGrainDelay: if (field == 1) sec (0.03 * std::pow (60.0, (double) x)); else if (field == 2) std::snprintf (b, sizeof b, "%+d st", (int) std::lround ((x * 2.0 - 1.0) * 12.0)); break;
+        case fxRoom: if (field == 2) sec (0.15 + 2.85 * x); break;
+        case fxHall: if (field == 2) sec (0.3 * std::pow (100.0, (double) x)); break;
+        case fxBloom: if (field == 2) sec (0.5 + 9.5 * x); break;
+        case fxBlackHole: if (field == 2 && x >= 0.96f) return "INFINITE"; break;
+        case fxSpectral: if (field == 1) sec (0.5 + 19.5 * (double) x * x); break;
+        case fxEq: if (field >= 1 && field <= 3) db ((x * 2.0 - 1.0) * 12.0); break;
+        case fxShift: if (field == 1) { const double v = x * 2.0 - 1.0; std::snprintf (b, sizeof b, "%+.1f Hz", v * v * v * 1000.0); } break;
+        case fxGate:
+            if (field == 1) { static const char* n[] = { "1/32", "1/16", "1/8", "1/4" }; return n[std::clamp ((int) std::lround (x * 3.0f), 0, 3)]; }
+            if (field == 3) { static const char* n[] = { "STRAIGHT", "OFF-BEAT", "GALLOP", "GOA 1", "GOA 2", "PUMP", "TRIPLET FEEL", "SPARSE", "TICKING", "BREAK", "DOUBLE HIT" };
+                              return n[std::clamp ((int) std::lround (x * 10.0f), 0, 10)]; }
+            break;
+        default: break;
+    }
+    return b;
 }
 
 inline int defIndex (const std::string& id) { const auto& d = defs(); for (size_t i = 0; i < d.size(); ++i) if (id == d[i].id) return (int) i; return -1; }

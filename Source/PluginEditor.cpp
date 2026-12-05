@@ -85,7 +85,7 @@ void Row::paint (juce::Graphics& g)
     const juce::String nm = label.isNotEmpty() ? label : tk::u8 (def.name);
     g.drawText (nm, t, juce::Justification::centredLeft, false);
     g.setFont (mono (13.5f, true)); g.setColour (p.bright.withMultipliedAlpha (a));
-    const auto txt = bi ? ((v > 0.5025f ? "+" : "") + juce::String (juce::roundToInt ((v * 2.0f - 1.0f) * 100.0f))) : tk::formatValue (def, v);
+    const auto txt = fmt && fmt (v).isNotEmpty() ? fmt (v) : bi ? ((v > 0.5025f ? "+" : "") + juce::String (juce::roundToInt ((v * 2.0f - 1.0f) * 100.0f))) : tk::formatValue (def, v);
     g.drawText (choice ? "< " + txt + " >" : txt, t, juce::Justification::centredRight, false);
     if (fresh) kh::ui::newBadge (g, p, r.withWidth (5.0f + juce::GlyphArrangement::getStringWidth (mono (13.5f), nm) + 34.0f), mono (8.5f, true), true);
 }
@@ -353,14 +353,15 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     wave.onLoad = [this] { chooseFile(); };
     wave.setTooltip (juce::String::fromUTF8 ("Aaltomuoto. Vedä S / E (soiton alku ja loppu) ja LS / LE (looppi) hiirellä. Pudota äänitiedosto tähän tai mihin tahansa kohtaan ikkunassa."));
     // sarakkeet: sivu, alue (väriteemoissa oma väri), paikka ja osiot ylhäältä alas
-    struct Col { int page, area, x, y; std::vector<const char*> sections; };
+    struct Col { int page, area, x, y; std::vector<const char*> sections; int w = 192; };
     const int x0 = 12, colW = 192, gap = 11, rowH = 20, headH = 24;
     auto cx = [&] (int i) { return x0 + i * (colW + gap); };
     const std::vector<Col> cols = {
         { 0, 0, cx (0), 262, { "SAMPLE" } }, { 0, 1, cx (1), 262, { "LOOP", "FLATTEN" } }, { 0, 2, cx (2), 262, { "ENGINE" } },
         { 0, 3, cx (3), 262, { "FILTER" } }, { 0, 4, cx (4), 262, { "ENV 1" } }, { 0, 5, cx (5), 262, { "OUTPUT", "MACROS" } },
         { 1, 0, cx (0), 60, { "ENV 2" } }, { 1, 1, cx (1), 60, { "ENV 3" } }, { 1, 2, cx (2), 60, { "LFO 1" } },
-        { 1, 3, cx (3), 60, { "LFO 2" } }, { 1, 4, cx (4), 60, { "LFO 3" } }, { 1, 5, cx (5), 60, { "MACROS" } } };
+        { 1, 3, cx (3), 60, { "LFO 2" } }, { 1, 4, cx (4), 60, { "LFO 3" } }, { 1, 5, cx (5), 60, { "MACROS" } },
+        { 2, 1, 12, 60, { "FX 1" }, 290 }, { 2, 2, 12 + 303, 60, { "FX 2" }, 290 }, { 2, 3, 12 + 606, 60, { "FX 3" }, 290 }, { 2, 4, 12 + 909, 60, { "FX 4" }, 290 } };
     for (const auto& c : cols)
     {
         int y = c.y;
@@ -373,12 +374,12 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
                 {
                     auto r = std::make_unique<tkui::Row> (proc, d, c.area);
                     r->page = c.page;
-                    r->setBounds (c.x, y, colW, rowH - 2);
+                    r->setBounds (c.x, y, c.w, rowH - 2);
                     addChildComponent (*r);
                     rows.push_back (std::move (r));
                     y += rowH;
                 }
-            sections.push_back ({ sec, { c.x, top, colW, y - top }, c.area, c.page });
+            sections.push_back ({ sec, { c.x, top, c.w, y - top }, c.area, c.page });
             y += 14;
         }
     }
@@ -412,7 +413,20 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
         lfoViews.back()->setBounds (cx (2 + k), 60 + 24 + 8 * 20 + 8, colW, 110);
         addChildComponent (*lfoViews.back());
     }
-    for (auto* b : { &loadBtn, &loopBtn, &themeBtn, &mainBtn, &modBtn }) addAndMakeVisible (*b);
+    for (int k = 0; k < tk::kFxSlots; ++k)
+        for (int d = -1; d <= 1; d += 2)
+        {
+            if ((k == 0 && d < 0) || (k == tk::kFxSlots - 1 && d > 0)) continue;
+            auto b = std::make_unique<juce::TextButton> (d < 0 ? juce::String::fromUTF8 ("◀ MOVE") : juce::String::fromUTF8 ("MOVE ▶"));
+            b->setBounds (12 + k * 303 + (d < 0 ? 0 : 290 - 86), 60 + 24 + 5 * 20 + 10, 86, 22);
+            b->setTooltip (juce::String::fromUTF8 ("Vaihda tämän efektipaikan paikkaa viereisen kanssa (järjestys sarjassa)."));
+            b->onClick = [this, k, d] { proc.swapFx (k, k + d); layoutDynamic (true); };
+            addChildComponent (*b);
+            moveBtns.push_back (std::move (b));
+        }
+    for (auto* b : { &loadBtn, &loopBtn, &themeBtn, &mainBtn, &modBtn, &fxBtn }) addAndMakeVisible (*b);
+    fxBtn.setTooltip (juce::String::fromUTF8 ("Efektit: neljä paikkaa sarjassa (kirjaston säröt, kuorot, viiveet, kaiut, dynamiikka)."));
+    fxBtn.onClick = [this] { setPage (2); };
     loadBtn.setTooltip (juce::String::fromUTF8 ("Lataa sample (WAV, AIFF, FLAC, OGG, MP3). Tiedoston voi myös vetää ikkunaan."));
     loopBtn.setTooltip (juce::String::fromUTF8 ("AUTO LOOP: hakee nykyisten LOOP START- ja LOOP END -kohtien läheltä kohdat, joissa aaltomuoto jatkuu samassa vaiheessa (naksahdukseton looppi). Sävelkorkeisella samplella loopin pituus pyöristetään kokonaisiin värähtelyjaksoihin. Kytkee loopin päälle."));
     themeBtn.setTooltip (juce::String::fromUTF8 ("Väriteema (koneen asetus, sama kaikissa projekteissa)."));
@@ -440,10 +454,12 @@ TaikinaEditor::~TaikinaEditor() { setLookAndFeel (nullptr); }
 
 void TaikinaEditor::setPage (int pg)
 {
-    page = juce::jlimit (0, 1, pg);
+    page = juce::jlimit (0, 2, pg);
     for (auto& r : rows) r->setVisible (r->page == page && r->shown);
     wave.setVisible (page == 0);
-    for (int k = 0; k < (int) envViews.size(); ++k) envViews[(size_t) k]->setVisible ((k == 0) == (page == 0));
+    for (int k = 0; k < (int) envViews.size(); ++k) envViews[(size_t) k]->setVisible (k == 0 ? page == 0 : page == 1);
+    for (auto& b : moveBtns) b->setVisible (page == 2);
+    fxBtn.setToggleState (page == 2, juce::dontSendNotification);
     for (auto& v : lfoViews) v->setVisible (page == 1);
     mainBtn.setToggleState (page == 0, juce::dontSendNotification);
     modBtn.setToggleState (page == 1, juce::dontSendNotification);
@@ -480,17 +496,17 @@ void TaikinaEditor::layoutEngine()
 // verhot ja LFO:t: rivit ja niiden nimet tyypin mukaan
 void TaikinaEditor::layoutDynamic (bool force)
 {
-    static const char* secs[6] = { "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3" };
+    static const char* secs[10] = { "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3", "FX 1", "FX 2", "FX 3", "FX 4" };
     bool any = false;
-    for (int j = 0; j < 6; ++j)
+    for (int j = 0; j < 10; ++j)
     {
-        const int k = j % 3;
-        const bool isEnv = j < 3;
-        const juce::String tid = (isEnv ? "e" : "l") + juce::String (k + 1) + "type";
+        const int k = j < 6 ? j % 3 : j - 6;
+        const int kind = j < 3 ? 0 : j < 6 ? 1 : 2;
+        const juce::String tid = (kind == 0 ? "e" : kind == 1 ? "l" : "fx") + juce::String (k + 1) + "type";
         const int type = juce::roundToInt (proc.apvts.getRawParameterValue (tid)->load());
         if (! force && type == dynTypes[j]) continue;
         dynTypes[j] = type; any = true;
-        const auto list = isEnv ? tk::envRows (k, type) : tk::lfoRows (k, type);
+        const auto list = kind == 0 ? tk::envRows (k, type) : kind == 1 ? tk::lfoRows (k, type) : tk::fxRows (k, type);
         for (const auto& s : sections)
         {
             if (s.name != secs[j]) continue;
@@ -499,6 +515,13 @@ void TaikinaEditor::layoutDynamic (bool force)
                 if (juce::String (r->def.section) != secs[j] || r->page != s.page) continue;
                 int at = -1; for (size_t i = 0; i < list.size(); ++i) if (list[i].id == r->def.id) at = (int) i;
                 r->shown = at >= 0;
+                if (at >= 0 && kind == 2)
+                {
+                    const juce::String id (r->def.id);
+                    const int field = id.endsWith ("a") ? 1 : id.endsWith ("b") ? 2 : id.endsWith ("c") ? 3 : 0;
+                    if (field > 0) r->fmt = [type, field] (float v) { return tk::u8 (tk::fxText (type, field, v).c_str()); };
+                    else r->fmt = nullptr;
+                }
                 if (at >= 0) { r->label = list[(size_t) at].label; r->bi = list[(size_t) at].bi; r->setTopLeftPosition (s.r.getX(), s.r.getY() + 24 + at * 20); r->repaint(); }
                 r->setVisible (r->shown && r->page == page);
             }
@@ -523,6 +546,7 @@ void TaikinaEditor::resized()
     loadBtn.setBounds (loopBtn.getX() - 8 - 64, 14, 64, 24);
     mainBtn.setBounds (520, 14, 70, 24);
     modBtn.setBounds (598, 14, 70, 24);
+    fxBtn.setBounds (676, 14, 70, 24);
 }
 
 void TaikinaEditor::paint (juce::Graphics& g)
@@ -595,6 +619,42 @@ void TaikinaEditor::paint (juce::Graphics& g)
                 g.setFont (tkui::mono (12.0f)); g.setColour (tkui::pal (s.area).mid);
                 g.drawFittedText (juce::String::fromUTF8 ("Macros are matrix sources.\nOne macro can move many\ntargets: map it in the\nmatrix below, automate it\nin the host."), s.r.getX() + 4, s.r.getBottom() + 8, s.r.getWidth() - 8, 90, juce::Justification::topLeft, 6);
             }
+    }
+    if (page == 2)
+    {
+        for (const auto& s : sections)
+            if (s.page == 2)
+            {
+                const auto& sp = tkui::pal (s.area);
+                const int t = juce::roundToInt (proc.apvts.getRawParameterValue ("fx" + s.name.getLastCharacters (1) + "type")->load());
+                g.setFont (tkui::mono (13.0f, true)); g.setColour (sp.bright);
+                g.drawText (tk::u8 (tk::fxTypeNames()[(size_t) juce::jlimit (0, tk::fxCount - 1, t)]), s.r.getX(), s.r.getY(), s.r.getWidth(), 18, juce::Justification::bottomRight);
+            }
+        // signaalitie
+        const int y = 300;
+        const juce::StringArray box { "SAMPLE", "ENGINE", "FILTER", "ENV 1", "FX 1", "FX 2", "FX 3", "FX 4", "OUT" };
+        const int bw = 112, gp = (kW - 24 - box.size() * bw) / (box.size() - 1);
+        for (int i = 0; i < box.size(); ++i)
+        {
+            const int x = 12 + i * (bw + gp);
+            juce::String txt = box[i];
+            int area = -1;
+            if (i >= 4 && i <= 7)
+            {
+                const int t = juce::roundToInt (proc.apvts.getRawParameterValue ("fx" + juce::String (i - 3) + "type")->load());
+                txt = t == tk::fxOff ? juce::String ("-") : tk::u8 (tk::fxTypeNames()[(size_t) juce::jlimit (0, tk::fxCount - 1, t)]);
+                area = i - 3;
+            }
+            const auto& sp = tkui::pal (area);
+            kh::ui::glowFrame (g, juce::Rectangle<float> ((float) x, (float) y, (float) bw, 40.0f), sp.mid, i >= 4 && i <= 7 && txt != "-", 3.0f);
+            g.setFont (tkui::mono (12.0f, true)); g.setColour (sp.bright);
+            g.drawFittedText (txt, x + 4, y, bw - 8, 40, juce::Justification::centred, 2);
+            if (i + 1 < box.size()) { g.setColour (p.mid); g.fillRect (x + bw + 4, y + 20, gp - 8, 1); g.drawText (">", x + bw + gp - 10, y + 12, 10, 16, juce::Justification::centred); }
+        }
+        g.setFont (tkui::mono (12.0f)); g.setColour (p.mid);
+        g.drawFittedText (juce::String::fromUTF8 ("Effects run in series after the voices (one stereo chain for all notes). A, B and C change meaning with the effect type.\n"
+                                                  "Delay and gate follow the host tempo. Modulate FX A and FX MIX from the MOD page matrix with LFOs, macros, mod wheel or aftertouch."),
+                          12, 360, kW - 24, 40, juce::Justification::topLeft, 3);
     }
     // tilarivi
     g.setColour (p.dim); g.fillRect (0, kH - 28, kW, 1);
