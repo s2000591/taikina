@@ -31,7 +31,13 @@ struct Def
 
 inline int toI (float v) { return (int) std::lround (v); }
 
-inline const Names& modeNames() { static const Names n { "CLASSIC", "STRETCH", "GRAIN", "FREEZE", "RESYNTH" }; return n; }
+inline const Names& modeNames() { static const Names n { "CLASSIC", "STRETCH", "GRAIN", "FREEZE", "RESYNTH", "C64 DIGI", "CYCLIC" }; return n; }
+inline const Names& stAlgoNames() { static const Names n { "AUTO", "MELODIC", "POLY" }; return n; }
+inline const Names& digiChipNames() { static const Names n { "6581", "8580", "PWM", "CLEAN" }; return n; }
+inline const Names& digiClockNames() { static const Names n { "KEY", "FIXED" }; return n; }
+inline const Names& sliceNames() { static const Names n { "OFF", "HITS", "GRID" }; return n; }
+inline const Names& gridNames() { static const Names n { "2", "4", "8", "16", "32", "64" }; return n; }
+inline const Names& slicePlayNames() { static const Names n { "SLICE", "TO END" }; return n; }
 inline const Names& interpNames() { static const Names n { "NORMAL", "HQ", "VINTAGE" }; return n; }
 inline const Names& loopNames() { static const Names n { "OFF", "FORWARD", "PING-PONG" }; return n; }
 inline const Names& filterNames()
@@ -47,7 +53,7 @@ inline const Names& syncNames() { static const Names n { "OFF", "4 BARS", "2 BAR
 inline const Names& srcNames() { static const Names n { "-", "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3", "VELOCITY", "NOTE", "MOD WHEEL", "AFTERTOUCH", "RANDOM", "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4" }; return n; }
 inline const Names& dstNames() { static const Names n { "-", "PITCH", "SCAN", "SPEED", "FORMANT", "START", "CUTOFF", "RESO", "DRIVE", "CHARACTER", "AMP", "PAN",
                                                         "GRAIN SIZE", "DENSITY", "SPRAY", "GRAIN PITCH RND", "BLUR", "SHIMMER", "PARTIALS", "STRETCH",
-                                                        "FX 1 A", "FX 1 MIX", "FX 2 A", "FX 2 MIX", "FX 3 A", "FX 3 MIX", "FX 4 A", "FX 4 MIX" }; return n; }
+                                                        "FX 1 A", "FX 1 MIX", "FX 2 A", "FX 2 MIX", "FX 3 A", "FX 3 MIX", "FX 4 A", "FX 4 MIX", "DIGI RATE", "DIGI BITS", "CYCLE" }; return n; }
 inline const Names& fxTypeNames() { static const Names n { "OFF", "DRIVE", "CHORUS", "ENSEMBLE", "FLANGER", "DELAY", "TAPE DELAY", "GRAIN DELAY", "ROOM", "HALL", "PLATE",
                                                            "BLOOM", "BLACK HOLE", "SPECTRAL", "COMPRESSOR", "EQ", "FREQ SHIFT", "TRANCEGATE" }; return n; }
 
@@ -145,7 +151,7 @@ inline const std::vector<Def>& defs()
     static const std::vector<Def> all = [] { std::vector<Def> d = {
         // --- SAMPLE
         { "mode", "SAMPLE", "MODE", 0, emCount - 1, 0, 0, fmChoice, &modeNames(), [] (Params& p, float v) { p.mode = toI (v); },
-          "Soittotapa. CLASSIC = tavallinen uudelleensamplaus (sävel ja nopeus yhdessä). STRETCH = sävel ja aika erikseen (formantit säilyvät). GRAIN = rakeiden pilvi. FREEZE ja RESYNTH: spektrin jäädytys ja oskillaattoripankki." },
+          "Soittotapa. CLASSIC = tavallinen uudelleensamplaus (sävel ja nopeus yhdessä). STRETCH = sävel ja aika erikseen (formantit säilyvät). GRAIN = rakeiden pilvi. FREEZE ja RESYNTH: spektrin jäädytys ja oskillaattoripankki. C64 DIGI = 4-bittinen toisto kuin C64-peleissä. CYCLIC = vanhan samplerin metallinen aikavenytys." },
         { "interp", "SAMPLE", "QUALITY", 0, inCount - 1, 1, 0, fmChoice, &interpNames(), [] (Params& p, float v) { p.interp = toI (v); },
           "Interpolointi. HQ = ikkunoitu sinc (ei laskostumista ylös viritettäessä), NORMAL = Hermite, VINTAGE = ei interpolointia (SP-1200 / Amiga -aliasointi tarkoituksella)." },
         { "tune", "SAMPLE", "TUNE", -48, 48, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.tune = v; }, "Viritys puolisävelinä." },
@@ -171,6 +177,14 @@ inline const std::vector<Def>& defs()
         { "flatAmt", "FLATTEN", "AMOUNT", 0, 1, 1, 0, fmPct, nullptr, [] (Params&, float) {}, "Kuinka paljon verhoa tasoitetaan (100 % = täysin tasainen).", true },
         { "flatAtk", "FLATTEN", "KEEP ATTACK", 0, 500, 0, 80, fmSec, nullptr, [] (Params&, float) {},
           "Alku säilyy ennallaan näin monta millisekuntia (esim. jousen raapaisu, kitaran näppäys), sitten tasoitus alkaa 20 ms:n liukumalla.", true },
+        // --- SLICE
+        { "sliceMode", "SLICE", "SLICE", 0, slCount - 1, 0, 0, fmChoice, &sliceNames(), [] (Params& p, float v) { p.sliceMode = toI (v); },
+          "Sample paloina koskettimilla: HITS = palat alkavat iskuista, GRID = tasavälein. Alin pala on FIRST KEY -koskettimella. Kosketin ei muuta säveltä (TUNE muuttaa kaikkia). Toimii kaikilla moottoreilla." },
+        { "sliceSens", "SLICE", "SENS", 0, 1, 0.6f, 0, fmPct, nullptr, [] (Params& p, float v) { p.sliceSens = v; }, "HITS: isompi = heikommatkin iskut saavat oman palan." },
+        { "sliceGrid", "SLICE", "GRID", 0, 5, 3, 0, fmChoice, &gridNames(), [] (Params& p, float v) { p.sliceGrid = toI (v); }, "GRID: palojen määrä alueella S - E." },
+        { "sliceKey", "SLICE", "FIRST KEY", 0, 96, 36, 0, fmNote, nullptr, [] (Params& p, float v) { p.sliceKey = toI (v); }, "Kosketin, joka soittaa ensimmäisen palan." },
+        { "slicePlay", "SLICE", "PLAY", 0, 1, 0, 0, fmChoice, &slicePlayNames(), [] (Params& p, float v) { p.sliceOn = v > 0.5f; }, "SLICE = vain oma pala, TO END = palasta samplen loppuun." },
+        { "sliceRnd", "SLICE", "SHUFFLE", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.sliceRnd = v; }, "Todennäköisyys, jolla kosketin soittaakin satunnaisen palan." },
         // --- ENGINE (moottorikohtaiset; näkyvät valitun moottorin mukaan)
         { "scan", "ENGINE", "SCAN", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.scan = v; },
           "Lukukohdan siirto samplessa (osuus pituudesta). Lisätään soittokohtaan: moduloitava kuin wavetable. STRETCH, GRAIN, FREEZE, RESYNTH." },
@@ -178,6 +192,28 @@ inline const std::vector<Def>& defs()
           "Ajan kulku samplessa sävelestä riippumatta: 100 % = alkuperäinen nopeus, 50 % = kaksi kertaa pidempi, 0 % = paikallaan (jäädytetty kohta), negatiivinen = takaperin." },
         { "formant", "ENGINE", "FORMANT", -24, 24, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.formant = v; },
           "STRETCH: äänen värin (formanttien) siirto sävelestä erikseen. 0 = luonnollinen (vokaali ei muutu pikkuoravaksi), + = pienempi kaikukoppa, − = suurempi. Toimii sävelkorkeisella samplella." },
+        { "stAlgo", "ENGINE", "TYPE", 0, saCount - 1, 0, 0, fmChoice, &stAlgoNames(), [] (Params& p, float v) { p.stAlgo = toI (v); },
+          "STRETCH: MELODIC = yksiääninen (laulu, viulu; FORMANT toimii), POLY = soinnut, rummut ja kokonaiset loopit. AUTO valitsee itse: MELODIC, jos sample on selvästi yksiääninen, muuten POLY." },
+        { "stWindow", "ENGINE", "WINDOW", 0.01f, 0.3f, 0.06f, 0.06f, fmSec, nullptr, [] (Params& p, float v) { p.stWindow = v; },
+          "STRETCH POLY: rakeen pituus. Lyhyt = tarkat rummut, pitkä = sileämmät soinnut ja matot." },
+        { "stHits", "ENGINE", "KEEP HITS", 0, 1, 1, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.stHits = v > 0.5f; },
+          "STRETCH POLY: iskut soivat alkuperäisellä nopeudella ja vain niiden välit venyvät. Kesto on silti tarkasti SPEEDin mukainen." },
+        { "cyLen", "ENGINE", "CYCLE", 0.002f, 0.5f, 0.04f, 0.04f, fmSec, nullptr, [] (Params& p, float v) { p.cyLen = v; },
+          "CYCLIC: toistuvan palan pituus. Lyhyt = sointuva surina, pitkä = kuuluva toisto. Matriisin kohde CYCLE." },
+        { "cyFade", "ENGINE", "SMOOTH", 0, 1, 0.15f, 0, fmPct, nullptr, [] (Params& p, float v) { p.cyFade = v; }, "CYCLIC: palojen ristihäivytys. 0 % = kova, metallinen sauma." },
+        { "cyKey", "ENGINE", "TUNED BUZZ", 0, 1, 0, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.cyKey = v > 0.5f; },
+          "CYCLIC: ON = palan pituus seuraa kosketinta, joten surinakin soi vireessä." },
+        { "digiRate", "ENGINE", "RATE", 1000, 22050, 8000, 8000, fmHz, nullptr, [] (Params& p, float v) { p.digi.rate = v; },
+          "C64 DIGI: näytetaajuus. Peleissä tyypillisesti 4-8 kHz. Pienempi = tummempi ja rähisevämpi. Matriisin kohde DIGI RATE." },
+        { "digiBits", "ENGINE", "BITS", 1, 8, 4, 0, fmInt, nullptr, [] (Params& p, float v) { p.digi.bits = toI (v); }, "C64 DIGI: bittien määrä. 4 = $D418-rekisterin 16 tasoa, 1 = piipperi. Matriisin kohde DIGI BITS." },
+        { "digiChip", "ENGINE", "CHIP", 0, c64::chCount - 1, 0, 0, fmChoice, &digiChipNames(), [] (Params& p, float v) { p.digi.chip = toI (v); },
+          "C64 DIGI: 6581 = vanha piiri, epätasaiset tasot. 8580 = uudempi, tasaiset tasot ja enemmän kohinaa. PWM = pulssinleveystekniikka, näytetaajuus vinkuu mukana. CLEAN = pelkät bitit." },
+        { "digiClock", "ENGINE", "CLOCK", 0, 1, 0, 0, fmChoice, &digiClockNames(), [] (Params& p, float v) { p.digi.keyClock = v < 0.5f; },
+          "C64 DIGI: KEY = kosketin nopeuttaa kirjoitustahtia (rähinä seuraa säveltä). FIXED = tahti pysyy (rähinä pysyy paikallaan ja riitelee sävelen kanssa)." },
+        { "digiCrunch", "ENGINE", "CRUNCH", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.digi.crunch = v; }, "C64 DIGI: taso ennen bittejä, enintään +24 dB. Isompi = leikkaantuu, mutta hiljaiset hännät saavat enemmän tasoja." },
+        { "digiBad", "ENGINE", "BADLINES", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.digi.bad = v; },
+          "C64 DIGI: kuvapiirin aiheuttama ajoitusrätinä. 0 % = kuva pois päältä, 50 % = noin oikea kone, 100 % = liioiteltu." },
+        { "digiHiss", "ENGINE", "HISS", 0, 1, 0.1f, 0, fmPct, nullptr, [] (Params& p, float v) { p.digi.hiss = v; }, "C64 DIGI: koneen kohina soivan äänen alla (CLEAN: ei kohinaa)." },
         { "blur", "ENGINE", "BLUR", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.blur = v; },
           "FREEZE: spektri muuttuu hitaasti, kun lukukohta liikkuu (sumea, unenomainen). RESYNTH: osasävelten voimakkuuden pehmennys." },
         { "shimmer", "ENGINE", "SHIMMER", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.shimmer = v; },

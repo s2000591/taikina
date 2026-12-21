@@ -127,6 +127,7 @@ public:
     int shownMode = -1, page = 0;
     void status (const juce::String& s) { statusText = s; statusAt = juce::Time::getMillisecondCounter(); repaint (0, kH - 28, kW, 28); }
     void applyTheme();
+    void refreshNow() { timerCallback(); }   // kuvakaappaukset: ajastin ei ehdi käydä
 
 private:
     void timerCallback() override;
@@ -138,14 +139,15 @@ private:
     std::vector<std::unique_ptr<tkui::Row>> rows;
     struct Section { juce::String name; juce::Rectangle<int> r; int area; int page; };
     std::vector<Section> sections;
-    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" };
+    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" }, editBtn { "EDIT" }, undoBtn { "UNDO" };
+    void showEditMenu();
     std::vector<std::unique_ptr<juce::TextButton>> moveBtns;   // efektipaikan siirto vasemmalle / oikealle
     std::vector<std::unique_ptr<tkui::LfoView>> lfoViews;
     std::vector<std::unique_ptr<tkui::EnvView>> envViews;
     int dynTypes[10] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String statusText; juce::uint32 statusAt = 0;
-    int seenVersion = -1, seenVoices = -1;
+    int seenVersion = -1, seenVoices = -1, shownSlice = -1; float seenPos = -1.0f;
     bool dropHover = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaikinaEditor)
 };

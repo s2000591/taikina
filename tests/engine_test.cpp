@@ -4,6 +4,9 @@
 #include "Engine.h"
 #include "Efektit.h"
 #include "ParamDefs.h"
+#include "Muokkaus.h"
+#include <chrono>
+#include <set>
 
 static int fails = 0;
 static void check (bool ok, const std::string& what) { std::printf ("  %s   %s\n", ok ? "ok  " : "FAIL", what.c_str()); if (! ok) ++fails; }
@@ -338,6 +341,107 @@ int main()
         e.setParams (q);
         double fm[tk::kFxSlots * 2]; e.fxMods (fm);
         check (std::abs (fm[5] - 0.4) < 1e-6 && fm[0] == 0.0, "MACRO 2 -> FX 3 MIX: +" + std::to_string (fm[5]) + ", VELOCITY -> FX 1 A ohitetaan");
+    }
+    // ===================== v0.2.0: C64 DIGI, CYCLIC, POLY / KEEP HITS, SLICE, EDIT
+    {
+        const double sr = 48000.0;
+        // tikkaat: 8580 tasavälein, 6581 ei; molemmat 4 bittiä = 16 tasoa
+        const auto& lv = c64::Levels::get();
+        double dev[2] {}; std::set<float> uniq;
+        for (int c = 0; c < 2; ++c) for (int k = 0; k < 16; ++k) dev[c] = std::max (dev[c], std::abs (lv.t[(size_t) c][4][(size_t) k] - (2.0 * k / 15.0 - 1.0)));
+        for (int k = 0; k < 16; ++k) uniq.insert (lv.t[0][4][(size_t) k]);
+        check (dev[1] < 1e-5 && dev[0] > 0.02 && uniq.size() == 16, "DIGI-tikkaat: poikkeama tasavälistä 8580 " + std::to_string (dev[1]) + ", 6581 " + std::to_string (dev[0]));
+        std::vector<float> sL ((size_t) (2 * sr));
+        for (size_t i = 0; i < sL.size(); ++i) sL[i] = (float) (0.5 * std::sin (2 * tk::kPi * 220.0 * (double) i / sr));
+        auto sn = tk::build (sL, sL, 1, sr, "sine", off, 220.0);
+        tk::Engine e; e.prepare (fs); e.setSample (sn.get());
+        tk::Params q; q.cutoff = 20000.0f; q.velAmp = 0.0f; q.mode = tk::emDigi; q.autoRoot = false; q.root = 57; q.digi.rate = 8000; q.digi.hiss = 0; q.digi.bad = 0;
+        auto band = [&] (const std::vector<float>& x, double hz) { double re = 0, im = 0; const int a = (int) (0.2 * fs), N = 24000; for (int i = 0; i < N; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N), t = 2 * tk::kPi * hz * i / fs; re += x[(size_t) (a + i)] * w * std::cos (t); im += x[(size_t) (a + i)] * w * std::sin (t); } return 4.0 * std::sqrt (re * re + im * im) / N; };
+        e.setParams (q); auto a = play (e, 57, 1.0, fs); e.allNotesOff (true);
+        auto b = play (e, 69, 1.0, fs); e.allNotesOff (true);
+        const double f0 = band (a, 220), img = band (a, 8000 - 220), img2 = band (b, 16000 - 440), no = band (b, 8000 - 440);
+        check (f0 > 0.35 && f0 < 0.65 && img > 0.004 && img2 > 0.003 && no < 0.3 * img2, "DIGI KEY: perussävel " + std::to_string (f0) + ", peilikuva 7780 Hz " + std::to_string (img) + "; oktaavi ylös 15560 Hz " + std::to_string (img2) + " (7560 Hz " + std::to_string (no) + ")");
+        q.digi.keyClock = false; e.setParams (q); b = play (e, 69, 1.0, fs); e.allNotesOff (true);
+        check (band (b, 440) > 0.35 && band (b, 7560) > 0.01, "DIGI FIXED: sävel nousee, peilikuva pysyy 8 kHz:n tahdissa (" + std::to_string (band (b, 7560)) + ")");
+        q.digi.keyClock = true;
+        bool ok = true; std::string info;
+        for (int ch = 0; ch < c64::chCount; ++ch) for (int bits : { 1, 4, 8 }) for (int note : { 21, 57, 105 })
+        {
+            q.digi.chip = ch; q.digi.bits = bits; q.digi.bad = 1.0; q.digi.hiss = 1.0; q.digi.crunch = 1.0; e.setParams (q);
+            auto x = play (e, note, 0.3, fs); e.allNotesOff (true); double pk = 0; bool fin = true; for (auto v : x) { fin &= std::isfinite (v); pk = std::max (pk, (double) std::abs (v)); }
+            if (! fin || pk > 1.6 || pk < 0.02) { ok = false; info += " " + std::to_string (ch) + "/" + std::to_string (bits) + "/" + std::to_string (note) + "=" + std::to_string (pk); }
+        }
+        check (ok, "DIGI: kaikki piirit, 1-8 bittiä, 7 oktaavia: rajoissa" + info);
+        q.digi = {}; q.digi.hiss = 0; q.digi.bad = 0; e.setParams (q); a = play (e, 57, 0.5, fs); e.allNotesOff (true);
+        q.digi.bad = 0.5; e.setParams (q); b = play (e, 57, 0.5, fs); e.allNotesOff (true);
+        double df = 0, en = 0; for (size_t i = 0; i < a.size(); ++i) { df += (a[i] - b[i]) * (a[i] - b[i]); en += a[i] * a[i]; }
+        const double bd = 10 * std::log10 (df / en);
+        check (bd > -50 && bd < -10, "DIGI BADLINES: ero puhtaaseen " + std::to_string (bd) + " dB");
+
+        // rumpuluuppi: 8 iskua 0,25 s:n välein, vuorotellen matala ja kohina
+        std::vector<float> D ((size_t) (2 * sr)); uint32_t rs = 7;
+        for (size_t i = 0; i < D.size(); ++i)
+        {
+            const double t = std::fmod (i / sr, 0.25); const int h = (int) (i / sr / 0.25);
+            rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; const double nz = (rs >> 8) / 8388608.0 - 1.0;
+            D[i] = (float) (h % 2 == 0 ? 0.8 * std::sin (2 * tk::kPi * (50 * t + 4.0 * (1 - std::exp (-t * 30)))) * std::exp (-t * 18) : 0.6 * nz * std::exp (-t * 30));
+        }
+        auto dr = tk::build (D, D, 1, sr, "drums", off, 0.0);
+        bool at = dr->onsets.size() == 8; for (size_t i = 0; i < dr->onsets.size() && at; ++i) at = std::abs (dr->onsets[i] / sr - 0.25 * (double) i) < 0.004;
+        std::string os; for (size_t i = 0; i < dr->onsets.size(); ++i) os += " " + std::to_string (dr->onsets[i] / sr) + "(" + std::to_string (dr->onsetStr[i]).substr (0, 4) + ")";
+        check (at, "iskujen haku: " + std::to_string (dr->onsets.size()) + " / 8:" + os);
+        // sama luuppi ilman vihjettä: sävel saattaa löytyä bassorummusta, mutta AUTO ei saa pitää sitä melodiana
+        auto dr2 = tk::build (D, D, 1, sr, "drums", off); auto vio = violinish (44100.0, 2.0, off); auto cho = [&] { std::vector<float> c ((size_t) sr); for (size_t i = 0; i < c.size(); ++i) for (double hz : { 220.0, 277.18, 329.63 }) c[i] += (float) (0.2 * std::sin (2 * tk::kPi * hz * (double) i / sr)); return tk::build (c, c, 1, sr, "c", off); }();
+        check (! dr2->melodic() && vio->melodic() && ! cho->melodic(), "AUTO: rummut " + std::to_string (dr2->voiced) + " (juuri " + std::to_string (dr2->rootHz) + " Hz), viulu " + std::to_string (vio->voiced) + ", sointu " + std::to_string (cho->voiced) + " (juuri " + std::to_string (cho->rootHz) + " Hz)");
+        // POLY: SPEED 50 % + KEEP HITS: iskut 0,5 s:n välein, jokainen kerran, alku yhtä terävä
+        tk::Params z; z.cutoff = 20000.0f; z.velAmp = 0.0f; z.keytrack = 0.0f; z.filterType = 0; z.mode = tk::emStretch; z.stAlgo = tk::saPoly; z.speed = 0.5f; z.root = 60;
+        auto hits = [&] (const std::vector<float>& x) { auto t = tk::build (x, x, 1, fs, "o", off, 0.0); std::vector<double> v; for (size_t i = 0; i < t->onsets.size(); ++i) if (t->onsetStr[i] > 0.35f) v.push_back (t->onsets[i] / fs); return v; };
+        for (float sp : { 0.5f, 0.25f, 0.8f })
+        {
+            z.speed = sp; z.stHits = true; e.setSample (dr.get()); e.setParams (z); a = play (e, 60, 2.0 / sp + 0.3, fs); e.allNotesOff (true);
+            const auto h1 = hits (a); double worst = 0; std::string hs; for (auto t : h1) hs += " " + std::to_string (t).substr (0, 5); for (size_t i = 0; i < h1.size() && i < 8; ++i) worst = std::max (worst, std::abs (h1[i] - 0.25 * (double) i / sp));
+            z.stHits = false; e.setParams (z); b = play (e, 60, 2.0 / sp + 0.3, fs); e.allNotesOff (true);
+            check (h1.size() == 8 && worst < 0.015, "POLY KEEP HITS SPEED " + std::to_string (sp) + ": " + std::to_string (h1.size()) + " iskua" + hs + " (ilman: " + std::to_string (hits (b).size()) + "), ajoitusvirhe enintään " + std::to_string (worst * 1000) + " ms");
+        }
+        // POLY soinnulla: tason huojunta pienempi kuin sokeilla rakeilla olisi (mittari: 10 ms:n RMS:n hajonta)
+        std::vector<float> C ((size_t) (2 * sr)); for (size_t i = 0; i < C.size(); ++i) for (double hz : { 220.0, 277.18, 329.63 }) C[i] += (float) (0.2 * std::sin (2 * tk::kPi * hz * (double) i / sr));
+        auto cs = tk::build (C, C, 1, sr, "chord", off, 0.0);
+        z.speed = 0.5f; z.stHits = true; e.setSample (cs.get()); e.setParams (z); a = play (e, 60, 2.0, fs); e.allNotesOff (true);
+        check (endOf (a) > 1.9 && band (a, 220) > 0.14 && band (a, 277.18) > 0.14 && band (a, 329.63) > 0.14, "POLY sointu: osasävelet " + std::to_string (band (a, 220)) + " " + std::to_string (band (a, 277.18)) + " " + std::to_string (band (a, 329.63)) + " (0,2)");
+        z.speed = 1.0f; e.setParams (z); a = play (e, 60, 1.0, fs); e.allNotesOff (true);
+        z.mode = tk::emClassic; e.setParams (z); b = play (e, 60, 1.0, fs); e.allNotesOff (true);   // sama suodin molemmissa
+        double er = 0, eo = 0; for (int i = 4800; i < 40000; ++i) { er += std::pow (a[(size_t) i] - b[(size_t) i], 2); eo += b[(size_t) i] * b[(size_t) i]; }
+        check (10 * std::log10 (er / eo) < -30, "POLY SPEED 100 %: sama kuin alkuperäinen (" + std::to_string (10 * std::log10 (er / eo)) + " dB)");
+        // CYCLIC: kesto kaksinkertainen, TUNED BUZZ
+        z.mode = tk::emCyclic; z.speed = 0.5f; e.setSample (dr.get()); e.setParams (z); a = play (e, 60, 5.0, fs); e.allNotesOff (true);
+        check (std::abs (hits (a).empty() ? 0 : endOf (a) - 3.6) < 0.4, "CYCLIC SPEED 50 %: soi " + std::to_string (endOf (a)) + " s asti (viimeinen isku 3,5 s)");
+        // SLICE
+        z.mode = tk::emClassic; z.speed = 1; z.sliceMode = tk::slHits; e.setParams (z);
+        a = play (e, 36 + 3, 1.0, fs); e.allNotesOff (true); b = play (e, 36 + 8, 0.5, fs); e.allNotesOff (true);
+        z.sliceMode = tk::slOff; z.start = (float) dr->onsets[3] / dr->length; e.setParams (z); const auto ref = play (e, 60, 0.25, fs); e.allNotesOff (true); z.start = 0.0f;
+        double sErr = 0, sE = 0; for (int i = 480; i < 9600; ++i) { const double w = ref[(size_t) i]; sErr += std::pow (a[(size_t) i] - w, 2); sE += w * w; }
+        double out = 0; for (auto v : b) out = std::max (out, (double) std::abs (v));
+        check (10 * std::log10 (sErr / sE) < -30 && endOf (a) < 0.26 && out == 0.0, "SLICE HITS: 4. kosketin = 4. isku (" + std::to_string (10 * std::log10 (sErr / sE)) + " dB), kesto " + std::to_string (endOf (a)) + " s, viimeisen palan yli hiljaa");
+        z.sliceMode = tk::slGrid; z.sliceGrid = 5; std::array<double, tk::kMaxSlices + 1> so {};
+        check (tk::slices (z, *dr, 0, dr->length, so) == 64 && so[64] == dr->length, "SLICE GRID 64");
+        z.sliceMode = tk::slOff;
+        // POLY-kuorma: 16 ääntä yhtä aikaa alkavilla rakeilla, pahin 128 näytteen lohko
+        z.mode = tk::emStretch; z.stAlgo = tk::saPoly; z.speed = 0.4f; z.keytrack = 1.0f; e.setSample (dr.get()); e.setParams (z);
+        for (int i = 0; i < 16; ++i) e.noteOn (50 + i, 1.0f);
+        double worst = 0, sum = 0; int cnt = 0; float bl[128], br[128];
+        for (int i = 0; i < 700; ++i) { std::fill (bl, bl + 128, 0.0f); std::fill (br, br + 128, 0.0f); const auto t0 = std::chrono::steady_clock::now(); e.render (bl, br, 128); const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count(); worst = std::max (worst, ms); sum += ms; ++cnt; }
+        std::printf ("        POLY 16 ääntä: keskimäärin %.2f ms, pahin %.2f ms / 2.67 ms:n lohko\n", sum / cnt, worst); e.allNotesOff (true);
+        for (int md : { (int) tk::emClassic, (int) tk::emCyclic, (int) tk::emDigi }) { z.mode = md; e.setParams (z); for (int i = 0; i < 16; ++i) e.noteOn (50 + i, 1.0f);
+        worst = sum = 0; cnt = 0; for (int i = 0; i < 300; ++i) { const auto t0 = std::chrono::steady_clock::now(); e.render (bl, br, 128); const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count(); worst = std::max (worst, ms); sum += ms; ++cnt; }
+        std::printf ("        %s 16 ääntä: keskimäärin %.2f ms, pahin %.2f ms\n", tk::modeNames()[(size_t) md], sum / cnt, worst); e.allNotesOff (true); }
+        // EDIT
+        auto L = C, R = C; tk::edit::extreme (L, R, sr, 8.0);
+        double e1 = 0, e2 = 0, lr = 0; for (size_t i = 0; i < L.size(); ++i) { e1 += L[i] * L[i]; e2 += R[i] * R[i]; lr += L[i] * R[i]; }
+        check (std::abs ((double) L.size() / C.size() - 8.0) < 0.01 && tk::edit::peakOf (L, R) < 1.0f && std::abs (lr / std::sqrt (e1 * e2)) < 0.6, "EDIT äärivenytys x8: pituus " + std::to_string (L.size() / sr) + " s, huippu " + std::to_string (tk::edit::peakOf (L, R)) + ", kanavien korrelaatio " + std::to_string (lr / std::sqrt (e1 * e2)));
+        L = C; R = C; tk::edit::seamless (L, R); double step = 0; for (size_t i = 1; i < L.size(); ++i) step = std::max (step, (double) std::abs (L[i] - L[i - 1]));
+        check (std::abs (L.front() - L.back()) <= 1.5 * step, "EDIT saumaton looppi: sauman hyppy " + std::to_string (std::abs (L.front() - L.back())) + " (suurin askel " + std::to_string (step) + ")");
+        L.assign (9600, 0.0f); std::fill (L.begin() + 2000, L.begin() + 5000, 0.5f); R = L; tk::edit::trim (L, R, sr);
+        check (L.size() > 3000 && L.size() < 3400, "EDIT TRIM: " + std::to_string (L.size()) + " näytettä");
     }
     std::printf ("%d virhettä\n", fails);
     return fails;

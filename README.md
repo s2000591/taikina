@@ -6,6 +6,22 @@ rakenna vokaalista urkuja. Ei ole tarkoitettu isojen monisamplepakettien soittam
 Signaalitie: **SAMPLE → MOOTTORI → SUODIN → VCA → efektit**. Johdotus on kiinteä, mutta jokaisen osan tyypin
 voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
+## Uutta (v0.2.0)
+
+- **C64 DIGI** (MODE): sample soi kuin C64-pelin `$D418`-digit: 4 bittiä (1-8), RATE 1-22 kHz, CHIP 6581 / 8580 / PWM /
+  CLEAN, CLOCK KEY tai FIXED, CRUNCH, BADLINES (kuvapiirin ajoitusrätinä) ja HISS. Oma malli (`Source/C64Digi.h`),
+  ei emulaattorikoodia.
+- **CYCLIC** (MODE): vanhan samplerin metallinen aikavenytys: CYCLE, SMOOTH ja TUNED BUZZ (surina soi vireessä).
+- **STRETCH** sai TYPEn: MELODIC (entinen), **POLY** (soinnut, rummut, loopit; rakeet kohdistetaan aaltomuotoon) ja
+  AUTO. **KEEP HITS** soittaa iskut sellaisinaan ja venyttää vain välit, kesto on silti tarkasti SPEEDin mukainen.
+- **SLICE**: sample paloina koskettimilla iskuista (HITS) tai tasavälein (GRID), kaikilla moottoreilla. SHUFFLE arpoo.
+- **EDIT**: CROP, TRIM SILENCE, NORMALIZE, FADE EDGES, REVERSE, SEAMLESS LOOP, EXTREME STRETCH x4 / x8 / x16,
+  **RESAMPLE** (nykyinen ääni uudeksi sampleksi, säädöt nollautuvat) ja EXPORT WAV (Musiikki/Taikina, juokseva numero).
+  **UNDO** palauttaa samplen ja säädöt. Muokattu sample tallentuu projektin sisään.
+- Matriisin uudet kohteet DIGI RATE, DIGI BITS ja CYCLE. Aaltomuodossa näkyy soittokohta.
+
+**Muuttunut soitto:** STRETCH AUTO käyttää rummuille ja soinnuille uutta POLYa, joten ne soivat eri tavalla kuin v0.1.0:ssa.
+
 ## Tila (v0.1.0)
 
 **Moottorit** (MODE)
@@ -55,4 +71,4 @@ Windows-julkaisu tehdään GitHub Actionsilla (nosta versio CMakeLists.txt:ssä)
     cmake -B build-test -DTK_BUILD_TESTS=ON && cmake --build build-test && build-test/engine_test
 
 Testit ja kuvakaappaukset JUCEn kanssa: `-DTK_BUILD_SHOT=ON`, sitten `UiShot .` (tekee ui.png, ui_neon.png, ui_resynth.png,
-ui_mod.png, ui_env1.png ja ui_fx.png).
+ui_mod.png, ui_env1.png, ui_fx.png, ui_c64.png, ui_stretch.png ja ui_cyclic.png).

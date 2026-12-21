@@ -25,7 +25,8 @@ enum ModSrc { msOff = 0, msEnv1, msEnv2, msEnv3, msLfo1, msLfo2, msLfo3, msVel, 
               msMacro1, msMacro2, msMacro3, msMacro4, msCount };
 enum ModDst { mdOff = 0, mdPitch, mdScan, mdSpeed, mdFormant, mdStart, mdCutoff, mdReso, mdDrive, mdChar, mdAmp, mdPan,
               mdGrSize, mdGrDensity, mdGrSpray, mdGrPitchRnd, mdBlur, mdShimmer, mdPartials, mdStretch,
-              mdFx1A, mdFx1Mix, mdFx2A, mdFx2Mix, mdFx3A, mdFx3Mix, mdFx4A, mdFx4Mix, mdCount };   // FX-kohteet: vain globaalit lähteet
+              mdFx1A, mdFx1Mix, mdFx2A, mdFx2Mix, mdFx3A, mdFx3Mix, mdFx4A, mdFx4Mix,
+              mdDigiRate, mdDigiBits, mdCycle, mdCount };   // FX-kohteet: vain globaalit lähteet. Uudet kohteet aina loppuun (tallennetut projektit)
 constexpr int kEnvs = 3, kLfos = 3, kRows = 8, kMacros = 4, kSteps = kfx::Askeleet::kMax;
 
 struct EnvP { int type = etAdsr; Adsr adsr; float x1 = 0.5f, x2 = 0.0f; bool loop = false; };
@@ -238,6 +239,7 @@ private:
 struct ModScale
 {
     static constexpr double pitchSt = 24.0, formantSt = 24.0, cutoffOct = 8.0, sizeOct = 4.0, densOct = 4.0;
+    static constexpr double digiOct = 3.0, digiBits = 7.0, cycleOct = 4.0;
     static constexpr double speed = 2.0, spraySec = 0.5, pitchRndC = 1200.0, partials = 64.0;
 };
 } // namespace tk

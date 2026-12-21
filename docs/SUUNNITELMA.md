@@ -31,3 +31,19 @@ Myöhemmin: lisää kirjaston efektejä (spektriefektit, radiot, oudot), efektik
 Pumin näköinen (päätetyyli, vaihdettavat teemat), mutta **helppo**: pääsivulla olennainen, toisella sivulla
 matriisi ja efektien tarkat säädöt. Moottorikohtaiset säätimet vaihtuvat moottorin mukana.
 Uudet ominaisuudet NEW-merkillä (kuten Pumissa) ensimmäisen version jälkeen.
+
+## v0.2.0 (21.12.2026, käyttäjän toive: C64-samplemoodi, luovat ominaisuudet, äänenmuokkaus ja venytys)
+Tehty: C64 DIGI, CYCLIC, STRETCH POLY + KEEP HITS, SLICE, EDIT / RESAMPLE / UNDO / EXPORT (ks. README).
+
+**C64 DIGIn lisenssi:** Sid-pluginin reSIDfp on GPL:ää. Taikina käyttää omaa mallia (`Source/C64Digi.h`), joten Taikina voi
+jäädä suljetuksi. Älä kopioi tänne koodia Sid-reposta. Tiedostossa ei ole riippuvuuksia: sen voi siirtää kirjastoon.
+
+## Ideoita seuraavaksi (Clauden ehdotuksia, käyttäjä ei ole vielä valinnut)
+1. **FEEDBACK-rakeet:** GRAINin ulostulo takaisin omaan lukupuskuriin (sävelsiirto kierroksella): pilvi, joka kasvaa itsestään.
+2. **MORPH kahden samplen välillä:** toinen sample B, spektrit sulautuvat (haukku -> pad), kohteena matriisissa.
+3. **Venytysmerkit:** aaltomuotoon vedettävät merkit, joiden välit venyvät eri tavalla (piirrettävä aika).
+4. **SLICE-kuvio:** STEP SEQ valitsee palan ja sen suunnan, yhdestä koskettimesta soi uusi rytmi (host-tahdissa).
+5. **Spektrin muokkaus:** kohinan ja sävelen erotus (vain henkäys / vain sävel), spektrin sumennus ja portti.
+6. **C64-lisät:** kolmen SID-äänen "vuoto" digin alle, 1-bittinen delta-toisto, valmiit pelisoundi-presetit.
+7. **Formantit sointuihin:** FORMANT toimii nyt vain MELODICissa.
+8. **HOST SYNC:** samplen pituus tahteina, SPEED lasketaan temposta.

@@ -118,6 +118,67 @@ int main (int argc, char** argv)
     check (juce::roundToInt (p.apvts.getRawParameterValue ("fx1type")->load()) == tk::fxDelay && juce::roundToInt (p.apvts.getRawParameterValue ("fx3type")->load()) == tk::fxDrive
            && std::abs (p.apvts.getRawParameterValue ("fx1a")->load() - 0.55f) < 1e-3f, "efektipaikkojen siirto vaihtaa tyypit ja arvot");
     shot ("ui_fx.png", 2);
+    // --- v0.2.0: EDIT, UNDO, RESAMPLE, muokatun samplen tallennus, SLICE, C64 DIGI
+
+    {
+        TaikinaProcessor q; q.prepareToPlay (48000.0, 512); testSample (q);
+        auto put = [&] (const char* id, float v) { auto* a = q.apvts.getParameter (id); a->setValueNotifyingHost (a->convertTo0to1 (v)); };
+        auto val = [&] (const char* id) { return q.apvts.getRawParameterValue (id)->load(); };
+        const int n0 = q.currentSample()->length;
+        put ("start", 0.25f); put ("end", 0.75f);
+        juce::String msg = q.edit (TaikinaProcessor::edCrop);
+        check (std::abs (q.currentSample()->length - n0 / 2) < 4 && val ("start") == 0.0f && val ("end") == 1.0f && q.canUndo(), msg);
+        msg = q.undo();
+        check (q.currentSample()->length == n0 && std::abs (val ("start") - 0.25f) < 1e-4f && ! q.canUndo(), msg);
+        put ("start", 0.0f); put ("end", 1.0f); put ("mode", tk::emDigi); put ("fx1type", tk::fxHall); put ("fx1mix", 0.4f); put ("cutoff", 3000.0f); put ("sliceMode", 2);
+        msg = q.resample (1.0, true);
+        check (q.currentSample()->length > 48000 && val ("mode") == 0.0f && val ("fx1type") == 0.0f && val ("fx4type") == 0.0f && val ("cutoff") > 17000.0f && val ("sliceMode") == 0.0f
+               && std::abs (q.currentSample()->rootNote - 57.0f) < 0.01f && q.currentSample()->name == "violin-ish test R1", msg);
+        juce::MemoryBlock mb; q.getStateInformation (mb);
+        TaikinaProcessor r; r.setStateInformation (mb.getData(), (int) mb.getSize());
+        double err = 1.0;
+        if (r.currentSample() && r.currentSample()->length == q.currentSample()->length)
+        { err = 0; for (int i = 0; i < r.currentSample()->length; ++i) err = std::max (err, (double) std::abs (r.currentSample()->ch[0][(size_t) i] - q.currentSample()->ch[0][(size_t) i])); }
+        check (err < 1e-6 && r.currentSample()->name == q.currentSample()->name && std::abs (r.currentSample()->rootNote - 57.0f) < 0.01f && ! r.apvts.state.hasProperty ("sampleData"),
+               "muokattu sample tallentuu projektiin (" + juce::String ((int) mb.getSize() / 1024) + " kt), ero " + juce::String (err, 9));
+        msg = q.resample (1.0, false); check (q.currentSample()->name == "violin-ish test R2", "toinen kierros: " + q.currentSample()->name);
+        q.undo(); q.undo();
+        check (q.currentSample()->length == n0 && juce::roundToInt (val ("mode")) == tk::emDigi && val ("cutoff") < 3100.0f, "UNDO x2 palauttaa samplen ja säädöt");
+        for (int op = TaikinaProcessor::edTrim; op <= TaikinaProcessor::edExtreme8; ++op)
+        {
+            msg = q.edit ((TaikinaProcessor::EditOp) op);
+            bool fin = q.currentSample() != nullptr; float pk = 0; for (auto v : q.currentSample()->ch[0]) { fin &= std::isfinite (v); pk = std::max (pk, std::abs (v)); }
+            check (fin && pk > 0.05f && pk < 1.5f, msg); q.undo();
+        }
+        const auto ex = q.exportWav(); const juce::File f (ex.fromFirstOccurrenceOf ("EXPORTED ", false, false));
+        TaikinaProcessor w; const bool okL = f.existsAsFile() && w.loadSample (f);
+        check (okL && w.currentSample()->length == n0, ex); f.deleteFile();
+    }
+
+    {
+        TaikinaProcessor q; q.prepareToPlay (48000.0, 512);
+        const int n = 96000; std::vector<float> D ((size_t) n); juce::Random rnd (3);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = std::fmod (i / 48000.0, 0.25); const int h = i / 12000;
+            D[(size_t) i] = (float) (h % 4 == 0 || h == 5 ? 0.85 * std::sin (2 * 3.14159265 * (50 * t + 4.0 * (1 - std::exp (-t * 30)))) * std::exp (-t * 14) : h % 4 == 2 ? 0.7 * (rnd.nextDouble() * 2 - 1) * std::exp (-t * 16) : 0.35 * (rnd.nextDouble() * 2 - 1) * std::exp (-t * 50));
+        }
+        q.loadSampleData (D, D, 1, 48000.0, "drum loop test");
+        auto put = [&] (const char* id, float v) { auto* a = q.apvts.getParameter (id); a->setValueNotifyingHost (a->convertTo0to1 (v)); };
+        auto snap = [&] (const juce::String& name)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (q.createEditor());
+            if (auto* te = dynamic_cast<TaikinaEditor*> (ed.get())) te->refreshNow();
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            juce::PNGImageFormat png; juce::FileOutputStream os (dir.getChildFile (name));
+            if (os.openedOk()) { os.setPosition (0); os.truncate(); png.writeImageToStream (img, os); }
+        };
+        put ("mode", tk::emDigi); put ("sliceMode", tk::slHits);
+        { auto a = render (q, 0.12, 38); check (a.getMagnitude (0, 0, a.getNumSamples()) > 0.05f && q.playPos.load() > 0.2f, "SLICE + C64 DIGI soi, soittokohta " + juce::String (q.playPos.load(), 3)); }
+        snap ("ui_c64.png");
+        put ("mode", tk::emStretch); put ("sliceMode", 0); snap ("ui_stretch.png");
+        q.setTheme (4); put ("mode", tk::emCyclic); put ("sliceMode", tk::slGrid); snap ("ui_cyclic.png"); q.setTheme (0);
+    }
     std::printf ("%d virhettä\n", fails);
     return fails;
 }

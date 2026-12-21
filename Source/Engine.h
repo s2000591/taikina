@@ -13,6 +13,11 @@
 //   Aika (STRETCH ja GRAIN): lukukohta alkaa START-kohdasta ja etenee SPEED-nopeudella (1 = alkuperäinen,
 //   0 = paikallaan, negatiivinen = takaperin); SCAN lisätään lukukohtaan (moduloitava kuin wavetable).
 //   Looppi koskee lukukohtaa (FORWARD kiertää, PING-PONG kääntää suunnan).
+//            STRETCHin POLY (rummut, soinnut): rakeen paikka haetaan niin, että se jatkaa edellistä samassa vaiheessa
+//            (WSOLA), ja KEEP HITS soittaa iskut alkuperäisellä nopeudella ja venyttää vain niiden välit.
+//   CYCLIC   vanhan samplerin venytys: CYCLE-mittainen pala toistuu ja kohta siirtyy pala kerrallaan (metallinen surina)
+//   C64 DIGI ks. C64Digi.h: harva 4-bittinen toisto, kosketin muuttaa kirjoitustahtia
+//   SLICE    kosketin valitsee samplen palan (iskuista tai tasavälein); toimii kaikilla moottoreilla
 //   FREEZE ja RESYNTH: ks. Spectrum.h (spektrin jäädytys, Panharmonium-henkinen oskillaattoripankki).
 // Äänet: 16 (24 paikkaa varastamisen häivytyksille). Modulaatio (Mod.h): ENV 1 = VCA, ENV 2 = suodin (FILTER ENV 2),
 // ENV 3 vapaa, LFO 1-3 globaalit, matriisi 8 riviä, makrot 1-4. Ohjausnopeus 16 näytettä.
@@ -26,10 +31,13 @@
 #include "Suotimet.h"   // kirjasto: kaikki suotimet yhden valitsimen takana
 #include "Sampler.h"    // kirjasto: ksamp::SincTable (HQ-interpolointi)
 #include "Mod.h"
+#include "C64Digi.h"
 
 namespace tk
 {
-enum EngineMode { emClassic = 0, emStretch, emGrain, emFreeze, emResynth, emCount };
+enum EngineMode { emClassic = 0, emStretch, emGrain, emFreeze, emResynth, emDigi, emCyclic, emCount };
+enum StretchAlgo { saAuto = 0, saMelodic, saPoly, saCount };
+enum SliceMode { slOff = 0, slHits, slGrid, slCount };
 enum Interp { inNormal = 0, inHq, inVintage, inCount };
 enum LoopMode { lpOff = 0, lpForward, lpPingPong, lpCount };
 
@@ -45,6 +53,10 @@ struct Params
     float scan = 0.0f, speed = 1.0f, formant = 0.0f;
     float blur = 0.5f, shimmer = 0.0f, rsGlide = 0.05f, rsStretch = 0.0f, rsSlice = 0.0f; int rsPartials = 24, rsWave = 0;
     float grSize = 0.08f, grDensity = 30.0f, grSpray = 0.02f, grPitchRnd = 0.0f, grPanRnd = 0.0f, grReverse = 0.0f;   // s, 1/s, s, sentit, 0..1, 0..1
+    int stAlgo = saAuto; float stWindow = 0.06f; bool stHits = true;                 // STRETCH
+    float cyLen = 0.04f, cyFade = 0.15f; bool cyKey = false;                          // CYCLIC
+    c64::DigiParams digi;                                                             // C64 DIGI
+    int sliceMode = slOff, sliceKey = 36, sliceGrid = 3; float sliceSens = 0.6f, sliceRnd = 0.0f; bool sliceOn = false;   // sliceOn: soi loppuun asti
     int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
     std::array<EnvP, kEnvs> env { { EnvP { etAdsr, { 0.002f, 0.3f, 1.0f, 0.25f } }, EnvP { etAdsr, { 0.005f, 0.4f, 0.0f, 0.3f } },
                                     EnvP { etAdsr, { 0.01f, 0.5f, 0.5f, 0.5f } } } };
@@ -97,6 +109,35 @@ struct Reader
 };
 
 // ---------------------------------------------------------------------------
+// SLICE: palojen alkukohdat näytteinä soittoalueella [a, b); viimeinen alkio = b. Palauttaa palojen määrän.
+constexpr int kMaxSlices = 92;   // C2:sta ylös riittää koskettimia
+inline int sliceCountOf (int grid) { return 2 << std::clamp (grid, 0, 5); }   // 2, 4, 8, 16, 32, 64
+inline int slices (const Params& p, const Sample& s, double a, double b, std::array<double, kMaxSlices + 1>& out)
+{
+    int n = 0;
+    if (b - a < 32.0 || p.sliceMode == slOff) return 0;
+    if (p.sliceMode == slGrid)
+    {
+        n = sliceCountOf (p.sliceGrid);
+        for (int i = 0; i < n; ++i) out[(size_t) i] = a + (b - a) * i / n;
+    }
+    else
+    {
+        const float th = 1.0f - std::clamp (p.sliceSens, 0.0f, 1.0f);
+        for (size_t i = 0; i < s.onsets.size() && n < kMaxSlices; ++i)
+        {
+            const double o = s.onsets[i];
+            if (s.onsetStr[i] < th || o < a || o >= b - 32.0) continue;
+            if (n == 0 && o > a + 0.02 * s.rate) out[(size_t) n++] = a;   // alku ennen ensimmäistä iskua omaksi palakseen
+            if (n < kMaxSlices) out[(size_t) n++] = o;
+        }
+        if (n == 0) out[(size_t) n++] = a;
+    }
+    out[(size_t) n] = b;
+    return n;
+}
+
+// ---------------------------------------------------------------------------
 // rae: lähteen alkukohta, lukunopeus (näytteitä / ulostulonäyte, negatiivinen = takaperin), pituus ulostulonäytteinä
 struct Grain
 {
@@ -123,6 +164,7 @@ struct Live
 {
     double scan = 0, speed = 1, formant = 0, grSize = 0.08, grDensity = 30, grSpray = 0.02, grPitchRnd = 0, blur = 0.5, shimmer = 0, rsStretch = 0;
     int partials = 24;
+    double digiRate = 8000, cyLen = 0.04; int digiBits = 4;
 };
 
 class Voice
@@ -141,6 +183,7 @@ public:
     int note() const { return curNote; }
     long age() const { return startedAt; }
     double level() const { return eg[0].out; }
+    double shownPos (const Params& p) const { return p.mode == emClassic || p.mode == emDigi ? pos : timePos; }
     void pressure (double v) { polyAT = v; }
     bool sustained = false;
 
@@ -163,13 +206,23 @@ public:
             const int len = c.s->length;
             const double a = std::clamp ((double) p.start, 0.0, 1.0) * len, b = std::clamp ((double) p.end, 0.0, 1.0) * len;
             regA = std::min (a, b); regB = std::max (a, b);
+            if (p.sliceMode != slOff)   // kosketin valitsee palan
+            {
+                std::array<double, kMaxSlices + 1> sl; const int cnt = slices (p, *c.s, regA, regB, sl);
+                int k = n - p.sliceKey;
+                if (k < 0 || k >= cnt) { state = Off; return; }
+                if (p.sliceRnd > 0.0f && rng.uni() < p.sliceRnd) k = std::min (cnt - 1, (int) (rng.uni() * cnt));
+                const double end = p.sliceOn ? regB : sl[(size_t) k + 1];
+                regA = sl[(size_t) k]; regB = end;
+            }
             pos = p.reverse ? regB - 1.0 : regA;
             if (startMod != 0.0) pos = std::clamp (pos + (p.reverse ? -startMod : startMod) * len, regA, std::max (regA, regB - 1.0));
             dir = p.reverse ? -1 : 1;
             timePos = pos; tdir = 1;
         }
         for (auto& g : grains) g.on = false;
-        nextGrain = 0.0; timeEnded = false;
+        nextGrain = 0.0; timeEnded = false; lastSrc = -1.0; hzA = 0.0; hzB = -1.0; cyLeft = 0.0; cyPrevOn = false;
+        digi.reset ((uint32_t) (stamp * 40503u + 7u));
         fz.reset ((uint32_t) (stamp * 2654435761u) ^ (uint32_t) (idx + 1)); rs.reset();
         ctr = 0;
     }
@@ -204,7 +257,7 @@ public:
         const int ft = p.filterType;
         filt[0].setType (ft); filt[1].setType (ft);
         const double rootN = p.autoRoot ? (double) s.rootNote : (double) p.root;
-        const double st0 = p.keytrack * (curNote - rootN) + p.tune + 0.01 * p.fine + c.bend;
+        const double st0 = (p.sliceMode != slOff ? 0.0 : p.keytrack * (curNote - rootN)) + p.tune + 0.01 * p.fine + c.bend;
         const double velA = 1.0 - p.velAmp * (1.0 - velocity);
         const double lvl = std::pow (10.0, p.level / 20.0) * velA;
         const double kFade = std::exp (-1.0 / (0.004 * fs));
@@ -218,6 +271,21 @@ public:
         const double lpLen = lpB - lpA;
         const double xf = loop && p.loopMode == lpForward ? std::clamp ((double) p.xfade, 0.0, 0.5) * lpLen : 0.0;
         double rate = 1.0, tgL = 1.0, tgR = 1.0;
+        const bool direct = p.mode == emClassic || p.mode == emDigi;   // lukukohta kulkee sävelen tahdissa
+        const double digiIn = (s.peak > 1e-6f ? 1.0 / s.peak : 1.0) * std::pow (10.0, p.digi.crunch * 24.0 / 20.0);   // koko bittialue käyttöön
+        const double digiOut = std::min (1.0, (double) s.peak) * std::pow (10.0, -p.digi.crunch * 12.0 / 20.0);
+        // luku kohdasta x: loopin saumassa ristihäivytys alun edeltävään kohtaan
+        auto readAt = [&] (double x, double rt, double& l, double& r)
+        {
+            reader.read (x, rt, l, r);
+            if (xf > 0.0 && x >= lpB - xf && x < lpB)
+            {
+                const double t = (x - (lpB - xf)) / xf;
+                double l2, r2; reader.read (x - lpLen, rt, l2, r2);
+                const double ga = std::cos (t * kPi * 0.5), gb = std::sin (t * kPi * 0.5);
+                l = l * ga + l2 * gb; r = r * ga + r2 * gb;
+            }
+        };
 
         for (int i = 0; i < n; ++i)
         {
@@ -238,8 +306,11 @@ public:
                 lv.blur = std::clamp (p.blur + md[mdBlur], 0.0, 1.0); lv.shimmer = std::clamp (p.shimmer + md[mdShimmer], 0.0, 1.0);
                 lv.rsStretch = std::clamp (p.rsStretch + md[mdStretch], -1.0, 1.0);
                 lv.partials = std::clamp ((int) std::lround (p.rsPartials + md[mdPartials] * ModScale::partials), 1, kPeaks);
+                lv.digiRate = std::clamp (p.digi.rate * std::exp2 (md[mdDigiRate] * ModScale::digiOct), 500.0, 44100.0);
+                lv.digiBits = std::clamp ((int) std::lround (p.digi.bits + md[mdDigiBits] * ModScale::digiBits), 1, 8);
+                lv.cyLen = std::clamp (p.cyLen * std::exp2 (md[mdCycle] * ModScale::cycleOct), 0.001, 1.0);
                 const double env2 = eg[1].out;
-                const double fk = std::exp2 ((curNote - 60) / 12.0 * p.fkey);
+                const double fk = p.sliceMode != slOff ? 1.0 : std::exp2 ((curNote - 60) / 12.0 * p.fkey);   // SLICE: kosketin on pala, ei sävel
                 const double fv = std::exp2 (p.fvel * 4.0 * (velocity - 0.75));
                 const double cut = std::clamp (p.cutoff * fk * fv * std::exp2 (p.fenv * 10.0 * env2 + md[mdCutoff] * ModScale::cutoffOct), 16.0, 0.45 * fs);
                 const double rs0 = std::clamp (p.reso + md[mdReso], 0.0, 1.0), dr = std::clamp (p.drive + md[mdDrive], 0.0, 1.0);
@@ -258,21 +329,25 @@ public:
             {
                 ended = renderSpectral (p, s, rate, loop, lpA, lpB, l, r);
             }
-            else if (p.mode != emClassic)
+            else if (p.mode == emCyclic)
+            {
+                ended = renderCyclic (p, s, rate, loop, lpA, lpB, l, r);
+            }
+            else if (! direct)
             {
                 ended = renderGrains (p, s, rate, loop, lpA, lpB, l, r);
             }
-            // --- CLASSIC
+            // --- CLASSIC ja C64 DIGI
             else if (dir > 0 ? pos >= regB : pos < regA) ended = true;
-            if (p.mode == emClassic && ! ended)
+            if (direct && ! ended)
             {
-                reader.read (pos, rate, l, r);
-                if (xf > 0.0 && pos >= lpB - xf && pos < lpB)   // loopin sauma: ristihäivytys alun edeltävään kohtaan
+                if (p.mode == emClassic) readAt (pos, rate, l, r);
+                else
                 {
-                    const double t = (pos - (lpB - xf)) / xf;
-                    double l2, r2; reader.read (pos - lpLen, rate, l2, r2);
-                    const double ga = std::cos (t * kPi * 0.5), gb = std::sin (t * kPi * 0.5);
-                    l = l * ga + l2 * gb; r = r * ga + r2 * gb;
+                    c64::DigiParams d = p.digi; d.rate = lv.digiRate; d.bits = lv.digiBits;
+                    digi.tick (d, rate * fs / s.rate, fs, [&] (double t, double per, double& a, double& b)
+                    { readAt (pos + dir * rate * t, rate * per, a, b); a *= digiIn; b *= digiIn; }, l, r);
+                    l *= digiOut; r *= digiOut;
                 }
                 pos += dir * rate;
                 if (loop)
@@ -291,7 +366,7 @@ public:
             }
             // reunan pehmennys: alku- ja loppuhäivytys 2 ms (ei naksua kesken aaltomuodon)
             const double edge = std::min ({ 1.0, (pos - regA) / (0.002 * s.rate) + 0.0, (regB - pos) / (0.002 * s.rate) });
-            const double eg0 = (loop || p.mode != emClassic) ? 1.0 : std::max (0.0, edge);
+            const double eg0 = (loop || ! direct) ? 1.0 : std::max (0.0, edge);
             const double a1 = eg[0].tick(); eg[1].tick(); eg[2].tick();
             if (state == Fading) { fadeG *= kFade; if (fadeG < 1e-4) { state = Off; break; } }
             const double g = a1 * fadeG * eg0;
@@ -316,7 +391,7 @@ private:
             if (rp >= B || rp < A) rp = A + std::fmod (std::fmod (rp - A, W) + W, W);
             if (p.mode == emStretch || p.mode == emFreeze || p.mode == emResynth)
             {
-                const int mi = s.markNear (rp);
+                const int mi = p.stAlgo == saPoly || (p.stAlgo == saAuto && ! s.melodic()) ? -1 : s.markNear (rp);
                 if (mi >= 0)   // PSOLA
                 {
                     const double Pa = std::max (8.0, s.periodAt (mi));
@@ -329,8 +404,22 @@ private:
                 }
                 else   // ei sävelkorkeutta: rakeinen venytys
                 {
-                    const int gl = (int) (0.06 * fs);
-                    spawn (rp, rate, gl, 1.0, 1.0);
+                    const int gl = std::max (64, (int) (std::clamp ((double) p.stWindow, 0.01, 0.4) * fs));
+                    const double cont = lastSrc + 0.5 * gl * rate;   // tästä edellinen rae jatkuisi
+                    double src = rp;
+                    hitZone (p, s, rp, gl * rate, rate, srcPerOut);
+                    if (lastSrc >= 0.0)
+                    {
+                        const bool hit = inHitZone (rp);
+                        const double R = std::min (hit ? 0.006 * s.rate : 0.012 * s.rate, 0.25 * gl * rate);
+                        if (std::abs (cont - rp) <= (hit && inHit ? 0.02 * s.rate : 1.5)) src = cont;   // iskussa tai alkuperäisellä nopeudella: täysin saumaton
+                        else src = align (s, cont, rp, R, 0.5 * gl * rate);
+                        if (! hit && hzB >= 0.0 && rp >= hzA && hzB < regB) src = std::min (src, hzB - gl * rate);   // seuraava isku ei vuoda etukäteen
+                        inHit = hit;
+                    }
+                    else inHit = false;
+                    lastSrc = src;
+                    spawn (src, rate, gl, 1.0, 1.0);
                     nextGrain += 0.5 * gl;
                     grainNorm = 1.0;
                 }
@@ -366,7 +455,15 @@ private:
         }
         l = sl * grainNorm; r = sr * grainNorm;
         // --- aika etenee
-        timePos += tdir * lv.speed * srcPerOut;
+        double sp = lv.speed;
+        if (p.mode == emStretch && hzB >= 0.0)   // KEEP HITS: isku omalla nopeudellaan, väli venyy enemmän
+        {
+            double rp = timePos + lv.scan * len; const double A = loop ? lpA : regA, W = std::max (1.0, (loop ? lpB : regB) - A);
+            if (rp >= A + W || rp < A) rp = A + std::fmod (std::fmod (rp - A, W) + W, W);
+            if (rp >= hzB || rp < hzA) hitZone (p, s, rp, hzGrain, rate, srcPerOut);
+            if (hzB >= 0.0) sp = inHitZone (rp) ? rate / srcPerOut : hzSp;
+        }
+        timePos += tdir * sp * srcPerOut;
         if (loop)
         {
             const double W = lpB - lpA;
@@ -383,6 +480,75 @@ private:
         }
         else if (timePos >= regB || timePos < regA - 1.0) timeEnded = true;
         return timeEnded && ! any;
+    }
+    // KEEP HITS: iskut ovat kiintopisteitä, jotka osuvat tasan SPEEDin mukaiseen aikaan. Iskun jälkeen 30 ms [hzA, hzHit)
+    // ja seuraavaa iskua ennen rakeen mitta [hzPre, hzB) soitetaan alkuperäisellä nopeudella (isku ei toistu eikä
+    // sumene), ja väli [hzHit, hzPre) venyy sen verran enemmän. false = ei suojausta tässä kohdassa.
+    bool hitZone (const Params& p, const Sample& s, double rp, double grain, double rate, double srcPerOut)
+    {
+        hzB = -1.0; hzGrain = grain;
+        const double r = rate / srcPerOut, v = lv.speed;
+        if (! p.stHits || tdir < 0 || v <= 0.02 || v >= 0.98 * r || s.onsets.empty()) return false;
+        constexpr float kStr = 0.35f;
+        const auto& o = s.onsets;
+        int k = (int) (std::upper_bound (o.begin(), o.end(), (int) rp) - o.begin()) - 1;
+        while (k >= 0 && s.onsetStr[(size_t) k] < kStr) --k;
+        size_t j = (size_t) (k + 1); while (j < o.size() && s.onsetStr[j] < kStr) ++j;
+        const bool first = k < 0 || o[(size_t) k] < regA, last = j >= o.size() || o[j] >= regB;
+        if (first && last) return false;
+        const double a = first ? regA : o[(size_t) k], b = last ? regB : o[j];
+        const double after = first ? 0.0 : 0.03 * s.rate, before = last ? 0.0 : grain;
+        const double D = b - a, Z = after + before;
+        if (rp < a || rp >= b || D < 1.1 * Z || D / v < 1.05 * Z / r) return false;   // liian tiheät iskut: tavallinen venytys
+        hzA = a; hzHit = a + after; hzPre = b - before; hzB = b; hzSp = (D - Z) / (D / v - Z / r);
+        return true;
+    }
+    bool inHitZone (double rp) const { return hzB >= 0.0 && rp >= hzA && rp < hzB && (rp < hzHit || rp >= hzPre); }
+    // WSOLA: kohta rp:n läheltä (±R), jossa aaltomuoto jatkaa parhaiten kohdasta cont alkavaa (karkea haku, sitten tarkennus)
+    double align (const Sample& s, double cont, double rp, double R, double ov) const
+    {
+        const int n = s.length, w = std::min ((int) ov, 2048), c = (int) std::floor (cont), t0 = (int) std::floor (rp), rr = (int) R;
+        if (w < 32 || rr < 2 || c < 0 || c + w >= n) return rp;
+        const float* x = s.ch[0].data(); const float* y = s.ch[1].data();
+        auto score = [&] (int d, int st)
+        {
+            const int q = t0 + d; if (q < 0 || q + w >= n) return -2.0;
+            float xy = 0, yy = 1e-9f;
+            for (int i = 0; i < w; i += st) { const float a = x[c + i] + y[c + i], b = x[q + i] + y[q + i]; xy += a * b; yy += b * b; }
+            return (double) xy / std::sqrt ((double) yy);
+        };
+        const int coarse = std::max (5, w / 160), fine = std::max (1, w / 512);   // kuorma vakio rakeen pituudesta riippumatta
+        int best = 0; double bs = -1e9;
+        for (int d = -rr; d <= rr; d += 4) { const double v = score (d, coarse); if (v > bs) { bs = v; best = d; } }
+        const int b0 = best; bs = -1e9;
+        for (int d = b0 - 4; d <= b0 + 4; ++d) { const double v = score (d, fine); if (v > bs) { bs = v; best = d; } }
+        return bs <= -1.0 ? rp : t0 + best + (cont - c);
+    }
+    // CYCLIC: CYCLE-mittainen pala soi omalla sävelellään, ja seuraava alkaa siitä, mihin aika on ehtinyt
+    bool renderCyclic (const Params& p, const Sample& s, double rate, bool loop, double lpA, double lpB, double& l, double& r)
+    {
+        const double srcPerOut = s.rate / fs;
+        l = r = 0.0;
+        if (cyLeft <= 0.0)
+        {
+            if (timeEnded) return true;
+            const double L0 = std::max (8.0, lv.cyLen * fs / (p.cyKey ? std::max (0.05, rate / srcPerOut) : 1.0));
+            cyPrev = cySrc; cyPrevOn = ctr > 1;
+            cySrc = readPos (p, s, loop, lpA, lpB);
+            cyLeft += L0; cyAge = 0.0; cyF = std::max (0.0005 * fs, std::clamp ((double) p.cyFade, 0.0, 1.0) * L0);   // vähintään 0,5 ms: surina jää, naksu ei
+        }
+        Reader rd = reader; if (rd.interp == inHq) rd.interp = inNormal;
+        rd.read (cySrc, rate, l, r);
+        if (cyAge < cyF)
+        {
+            const double t = cyAge / cyF; double a = 0, b = 0;
+            if (cyPrevOn) rd.read (cyPrev, rate, a, b);
+            else { a = l; b = r; }
+            l = l * t + a * (1.0 - t); r = r * t + b * (1.0 - t);
+        }
+        cySrc += rate; cyPrev += rate; cyAge += 1.0; cyLeft -= 1.0;
+        advanceTime (p, srcPerOut, loop, lpA, lpB);
+        return false;
     }
     // lukukohta (lähteen näyte) ja ajan eteneminen: yhteinen rakeille ja spektrimoottoreille
     double readPos (const Params&, const Sample& s, bool loop, double lpA, double lpB) const
@@ -502,6 +668,9 @@ private:
     // STRETCH / GRAIN
     std::array<Grain, 48> grains {};
     double timePos = 0.0, nextGrain = 0.0, grainNorm = 1.0; int tdir = 1; bool timeEnded = false;
+    double lastSrc = -1.0, hzA = 0.0, hzHit = 0.0, hzB = -1.0, hzSp = 1.0, hzPre = 0.0, hzGrain = 0.0; bool inHit = false;   // POLY ja KEEP HITS
+    double cySrc = 0.0, cyPrev = 0.0, cyLeft = 0.0, cyAge = 0.0, cyF = 1.0; bool cyPrevOn = false;                // CYCLIC
+    c64::Digi digi;
     Rng rng;
     FreezeState fz; ResynthState rs;
 };
@@ -516,7 +685,7 @@ public:
         fs = sampleRate;
         for (int i = 0; i < kVoices; ++i) voices[(size_t) i].prepare (fs, i);
         for (int k = 0; k < kLfos; ++k) lfos[(size_t) k].prepare (fs, (uint32_t) (101 + 37 * k));
-        (void) ksamp::SincTable::get();
+        (void) ksamp::SincTable::get(); (void) c64::Levels::get();   // taulukot valmiiksi ennen äänisäiettä
     }
     void setParams (const Params& p) { params = p; }
     const Params& getParams() const { return params; }
@@ -574,11 +743,17 @@ public:
             return 0.0;
         };
         for (const auto& m : params.mat)
-            if (m.dst >= mdFx1A && m.dst < mdCount && globalSrc (m.src) && m.src != msOff && m.amt != 0.0f)
+            if (m.dst >= mdFx1A && m.dst <= mdFx4Mix && globalSrc (m.src) && m.src != msOff && m.amt != 0.0f)
                 out[m.dst - mdFx1A] += val (m.src) * m.amt * (m.via != msOff ? (globalSrc (m.via) ? val (m.via) : 0.0) : 1.0);
     }
     double lfoPhase (int k) const { return lfos[(size_t) std::clamp (k, 0, kLfos - 1)].phase(); }
     void allNotesOff (bool hard) { for (auto& v : voices) { if (hard) v.kill(); else v.release(); } }
+    // viimeksi soitetun äänen lukukohta 0..1 (-1 = ei soi): käyttöliittymän soittokohta
+    double playPos() const
+    {
+        const Voice* n = nullptr; for (auto& v : voices) if (! v.isOff() && (n == nullptr || v.age() > n->age())) n = &v;
+        return n == nullptr || sample == nullptr || sample->length < 1 ? -1.0 : std::clamp (n->shownPos (params) / sample->length, 0.0, 1.0);
+    }
     int activeVoices() const { int a = 0; for (auto& v : voices) a += v.isOff() ? 0 : 1; return a; }
 
     void render (float* L, float* R, int n)

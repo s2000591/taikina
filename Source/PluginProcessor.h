@@ -44,12 +44,21 @@ public:
     juce::String lastError;
     std::shared_ptr<const tk::Sample> currentSample() const { return published; }
     juce::File samplePath;
+    // EDIT: muokkaukset alkuperäiseen dataan, palauttavat tilarivin tekstin. UNDO palauttaa samplen ja kaikki säädöt.
+    enum EditOp { edCrop = 0, edTrim, edNormalize, edFade, edReverse, edSeamless, edExtreme4, edExtreme8, edExtreme16 };
+    juce::String edit (EditOp op);
+    juce::String resample (double holdSec, bool withFx);  // soittaa juurisävelen kaikkine säätöineen uudeksi sampleksi ja nollaa säädöt
+    juce::String undo();
+    bool canUndo() const { return ! undos.empty(); }
+    juce::String exportWav();                            // seuraava vapaa numero, ei ikkunoita: Musiikki/Taikina/<nimi>_001.wav
+    juce::File exportDir() const;
     juce::String autoLoop();                            // AUTO LOOP: hakee saumattomat kohdat ja asettaa LOOP START / END
     void rebuildNow();
     void syncFx (bool force);                            // efektipaikat: uusi olio, kun tyyppi vaihtuu (viestisäie, ajastin kutsuu)
     void swapFx (int a, int b);                          // efektipaikkojen järjestys: vaihtaa kahden paikan kaikki arvot                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
     std::atomic<int> sampleVersion { 0 };               // kasvaa, kun sample vaihtuu (käyttöliittymä)
     std::atomic<int> voicesLit { 0 };
+    std::atomic<float> playPos { -1.0f };               // viimeisimmän äänen lukukohta 0..1 (-1 = hiljaa)
 
     // STEP SEQ -kuviot (LFO 1-3, 32 askelta, -1..1): käyttöliittymä kirjoittaa, äänisäie lukee; tallentuvat tilaan
     std::array<std::array<std::atomic<float>, tk::kSteps>, tk::kLfos> steps;
@@ -81,6 +90,14 @@ private:
     const tk::Sample* active = nullptr;                  // äänisäikeen oma
     tk::FlattenOpts builtWith;
     juce::uint32 flatChangedAt = 0;
+    std::atomic<double> shownBpm { 120.0 };
+    bool edited = false;                                 // muokattu sample tallennetaan projektin sisään
+    mutable juce::String embedded; mutable int embeddedFor = -1; int origVersion = 0;   // pakattu versio, tehdään vain kun data on muuttunut
+    struct Undo { std::vector<float> L, R; int ch; double rate, rootHz; juce::String name; bool edited; juce::ValueTree state; std::array<std::array<float, tk::kSteps>, tk::kLfos> steps; };
+    std::deque<Undo> undos;
+    void pushUndo();
+    void setOriginal (std::vector<float> L, std::vector<float> R, int ch, double rate, double rootHz, const juce::String& name, bool isEdited);
+    const juce::String& embeddedAudio() const;
     int themeIdx = 0;
     // efektit: viestisäie omistaa, äänisäie vaihtaa versionumeron muuttuessa
     struct FxSlot

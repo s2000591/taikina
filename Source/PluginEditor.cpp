@@ -169,6 +169,16 @@ void WaveView::paint (juce::Graphics& g)
     g.setColour (p.dim.withAlpha (0.25f));
     g.fillRect (juce::Rectangle<float> (pr.getX() + pr.getWidth() * std::min (st, en), pr.getY(), pr.getWidth() * std::abs (en - st), pr.getHeight()));
     if (loopOn) { g.setColour (p.mid.withAlpha (0.18f)); g.fillRect (juce::Rectangle<float> (pr.getX() + pr.getWidth() * std::min (ls, le), pr.getY(), pr.getWidth() * std::abs (le - ls), pr.getHeight())); }
+    // SLICE: joka toinen pala hieman vaaleampi, koskettimen nimi palan alussa
+    std::array<double, tk::kMaxSlices + 1> sl {}; int nSl = 0; tk::Params sp;
+    if (get ("sliceMode") > 0.5f)
+    {
+        sp.sliceMode = juce::roundToInt (get ("sliceMode")); sp.sliceSens = get ("sliceSens"); sp.sliceGrid = juce::roundToInt (get ("sliceGrid"));
+        nSl = tk::slices (sp, *s, std::min (st, en) * s->length, std::max (st, en) * s->length, sl);
+        g.setColour (p.mid.withAlpha (0.16f));
+        for (int i = 0; i < nSl; i += 2)
+            g.fillRect (juce::Rectangle<float> (pr.getX() + pr.getWidth() * (float) (sl[(size_t) i] / s->length), pr.getY(), pr.getWidth() * (float) ((sl[(size_t) i + 1] - sl[(size_t) i]) / s->length), pr.getHeight()));
+    }
     // aaltomuoto
     const int w = (int) pr.getWidth();
     const float cy = pr.getCentreY(), hh = pr.getHeight() * 0.48f;
@@ -181,6 +191,24 @@ void WaveView::paint (juce::Graphics& g)
         const float h = std::max (0.5f, m * sc * hh);
         g.fillRect (juce::Rectangle<float> (pr.getX() + (float) x, cy - h, 1.0f, 2.0f * h));
     }
+    if (nSl > 0)
+    {
+        const int k0 = juce::roundToInt (get ("sliceKey"));
+        float freeFrom = -1.0f;
+        g.setFont (mono (10.0f, true));
+        for (int i = 0; i < nSl; ++i)
+        {
+            const float x = pr.getX() + pr.getWidth() * (float) (sl[(size_t) i] / s->length);
+            g.setColour (p.mid); g.fillRect (juce::Rectangle<float> (x, pr.getY(), 1.0f, pr.getHeight()));
+            if (x < freeFrom || k0 + i > 127) continue;   // ei tilaa nimelle
+            const auto nm = tk::noteName (k0 + i);
+            const auto r = juce::Rectangle<float> (x + 1.0f, pr.getBottom() - 12.0f, 8.0f + 6.5f * (float) nm.length(), 12.0f);
+            g.setColour (p.bg.withAlpha (0.85f)); g.fillRect (r); g.setColour (p.bright); g.drawText (nm, r, juce::Justification::centred, false);
+            freeFrom = r.getRight() + 2.0f;
+        }
+    }
+    // soittokohta
+    if (const float pp = proc.playPos.load(); pp >= 0.0f) { g.setColour (p.colored ? p.acc[5] : p.bright); g.fillRect (juce::Rectangle<float> (pr.getX() + pr.getWidth() * pp - 1.0f, pr.getY(), 2.0f, pr.getHeight())); }
     // merkit
     auto mark = [&] (float v, const char* lab, juce::Colour col, bool top)
     {
@@ -357,7 +385,7 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     const int x0 = 12, colW = 192, gap = 11, rowH = 20, headH = 24;
     auto cx = [&] (int i) { return x0 + i * (colW + gap); };
     const std::vector<Col> cols = {
-        { 0, 0, cx (0), 262, { "SAMPLE" } }, { 0, 1, cx (1), 262, { "LOOP", "FLATTEN" } }, { 0, 2, cx (2), 262, { "ENGINE" } },
+        { 0, 0, cx (0), 262, { "SAMPLE" } }, { 0, 1, cx (1), 262, { "LOOP", "FLATTEN", "SLICE" } }, { 0, 2, cx (2), 262, { "ENGINE" } },
         { 0, 3, cx (3), 262, { "FILTER" } }, { 0, 4, cx (4), 262, { "ENV 1" } }, { 0, 5, cx (5), 262, { "OUTPUT", "MACROS" } },
         { 1, 0, cx (0), 60, { "ENV 2" } }, { 1, 1, cx (1), 60, { "ENV 3" } }, { 1, 2, cx (2), 60, { "LFO 1" } },
         { 1, 3, cx (3), 60, { "LFO 2" } }, { 1, 4, cx (4), 60, { "LFO 3" } }, { 1, 5, cx (5), 60, { "MACROS" } },
@@ -374,6 +402,9 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
                 {
                     auto r = std::make_unique<tkui::Row> (proc, d, c.area);
                     r->page = c.page;
+                    static const juce::StringArray fresh { "mode", "stAlgo", "stWindow", "stHits", "cyLen", "cyFade", "cyKey", "digiRate", "digiBits", "digiChip", "digiClock", "digiCrunch", "digiBad", "digiHiss",
+                                                           "sliceMode", "sliceSens", "sliceGrid", "sliceKey", "slicePlay", "sliceRnd" };   // v0.2.0: NEW, kunnes kehittäjä antaa luvan poistaa
+                    r->fresh = fresh.contains (d.id);
                     r->setBounds (c.x, y, c.w, rowH - 2);
                     addChildComponent (*r);
                     rows.push_back (std::move (r));
@@ -424,7 +455,12 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
             addChildComponent (*b);
             moveBtns.push_back (std::move (b));
         }
-    for (auto* b : { &loadBtn, &loopBtn, &themeBtn, &mainBtn, &modBtn, &fxBtn }) addAndMakeVisible (*b);
+    for (auto* b : { &loadBtn, &loopBtn, &themeBtn, &mainBtn, &modBtn, &fxBtn, &editBtn, &undoBtn }) addAndMakeVisible (*b);
+    editBtn.setTooltip (juce::String::fromUTF8 ("Samplen muokkaus: rajaus, hiljaisuuden poisto, normalisointi, häivytys, kääntö, saumaton looppi, äärivenytys, RESAMPLE (nykyinen ääni uudeksi sampleksi) ja WAV-vienti. Muokattu sample tallentuu projektin mukana, alkuperäinen tiedosto ei muutu."));
+    undoBtn.setTooltip (juce::String::fromUTF8 ("Kumoaa viimeisen EDIT-toiminnon: sample ja säädöt palaavat sitä edeltäneeseen tilaan (8 askelta)."));
+    editBtn.onClick = [this] { showEditMenu(); };
+    undoBtn.onClick = [this] { status (proc.undo()); wave.repaint(); };
+    undoBtn.setEnabled (proc.canUndo());
     fxBtn.setTooltip (juce::String::fromUTF8 ("Efektit: neljä paikkaa sarjassa (kirjaston säröt, kuorot, viiveet, kaiut, dynamiikka)."));
     fxBtn.onClick = [this] { setPage (2); };
     loadBtn.setTooltip (juce::String::fromUTF8 ("Lataa sample (WAV, AIFF, FLAC, OGG, MP3). Tiedoston voi myös vetää ikkunaan."));
@@ -474,10 +510,12 @@ void TaikinaEditor::layoutEngine()
     shownMode = m;
     static const std::vector<std::vector<const char*>> show = {
         {},                                                                                          // CLASSIC
-        { "scan", "speed", "formant" },                                                              // STRETCH
+        { "stAlgo", "scan", "speed", "formant", "stWindow", "stHits" },                              // STRETCH
         { "scan", "speed", "grSize", "grDensity", "grSpray", "grPitchRnd", "grPanRnd", "grReverse" },  // GRAIN
         { "scan", "speed", "blur", "shimmer" },                                                      // FREEZE
-        { "scan", "speed", "rsPartials", "rsWave", "rsGlide", "blur", "rsStretch", "rsSlice" } };    // RESYNTH
+        { "scan", "speed", "rsPartials", "rsWave", "rsGlide", "blur", "rsStretch", "rsSlice" },      // RESYNTH
+        { "digiRate", "digiBits", "digiChip", "digiClock", "digiCrunch", "digiBad", "digiHiss" },    // C64 DIGI
+        { "scan", "speed", "cyLen", "cyFade", "cyKey" } };                                           // CYCLIC
     const auto& list = show[(size_t) juce::jlimit (0, (int) show.size() - 1, m)];
     juce::Rectangle<int> area;
     for (auto& s : sections) if (s.name == "ENGINE") area = s.r;
@@ -547,6 +585,8 @@ void TaikinaEditor::resized()
     mainBtn.setBounds (520, 14, 70, 24);
     modBtn.setBounds (598, 14, 70, 24);
     fxBtn.setBounds (676, 14, 70, 24);
+    undoBtn.setBounds (loadBtn.getX() - 8 - 64, 14, 64, 24);
+    editBtn.setBounds (undoBtn.getX() - 8 - 64, 14, 64, 24);
 }
 
 void TaikinaEditor::paint (juce::Graphics& g)
@@ -566,6 +606,8 @@ void TaikinaEditor::paint (juce::Graphics& g)
     }
     g.setFont (tkui::mono (12.0f)); g.setColour (p.mid);
     g.drawText ("CREATIVE SAMPLER  v" TK_VERSION, 240, 20, 260, 20, juce::Justification::centredLeft);
+    for (auto* b : { &editBtn, &undoBtn })   // NEW-merkki napin yläreunaan
+        kh::ui::newBadge (g, p, juce::Rectangle<float> ((float) b->getRight() - 26.0f, (float) b->getY() - 11.0f, 26.0f, 9.0f), tkui::mono (8.5f, true), false);
     // osiot
     for (const auto& s : sections)
     {
@@ -585,7 +627,7 @@ void TaikinaEditor::paint (juce::Graphics& g)
             if (shownMode == tk::emClassic)
             {
                 g.setFont (tkui::mono (12.0f)); g.setColour (sp.mid);
-                g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud.\nFREEZE: held spectrum.\nRESYNTH: oscillator bank."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 150, juce::Justification::topLeft, 8);
+                g.drawFittedText (juce::String::fromUTF8 ("Pitch and speed together,\nlike a classic sampler.\n\nSTRETCH: pitch and time\nseparately (formants kept).\nGRAIN: grain cloud.\nFREEZE: held spectrum.\nRESYNTH: oscillator bank.\nC64 DIGI: 4-bit $D418 grit.\nCYCLIC: metallic old-school\ntime stretch."), s.r.getX() + 4, s.r.getY() + 28, s.r.getWidth() - 8, 200, juce::Justification::topLeft, 12);
             }
         }
     if (page == 1)
@@ -671,7 +713,29 @@ void TaikinaEditor::paint (juce::Graphics& g)
 void TaikinaEditor::timerCallback()
 {
     const int v = proc.sampleVersion.load();
-    if (v != seenVersion) { seenVersion = v; wave.repaint(); }
+    if (v != seenVersion) { seenVersion = v; wave.repaint(); undoBtn.setEnabled (proc.canUndo()); }
+    if (const float pp = proc.playPos.load(); std::abs (pp - seenPos) > 1e-5f) { seenPos = pp; if (page == 0) wave.repaint(); }
+    {
+        // palojen rajat ja himmeät rivit, kun SLICE-säädöt muuttuvat (myös automaatiosta)
+        auto rv = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
+        const int m = juce::roundToInt (rv ("sliceMode"));
+        const int key = m + 4 * juce::roundToInt (rv ("sliceSens") * 1000.0f) + 8192 * juce::roundToInt (rv ("sliceGrid")) + 65536 * juce::roundToInt (rv ("sliceKey"));
+        if (key != shownSlice) { shownSlice = key; wave.repaint(); }
+        const auto smp = proc.currentSample();
+        const int algo = juce::roundToInt (rv ("stAlgo")); const bool poly = smp != nullptr && (algo == tk::saPoly || smp->marks.empty() || (algo == tk::saAuto && ! smp->melodic()));
+        for (auto& r : rows)
+        {
+            const juce::String id (r->def.id); bool dim;
+            if (id == "sliceSens") dim = m != tk::slHits;
+            else if (id == "sliceGrid") dim = m != tk::slGrid;
+            else if (id == "sliceKey" || id == "slicePlay" || id == "sliceRnd") dim = m == tk::slOff;
+            else if (id == "formant") dim = poly;
+            else if (id == "stWindow" || id == "stHits") dim = ! poly;
+            else if (id == "keytrack" || id == "fkey") dim = m != tk::slOff;
+            else continue;
+            if (dim != r->dimmed) { r->dimmed = dim; r->repaint(); }
+        }
+    }
     const int vo = proc.voicesLit.load();
     if (vo != seenVoices) { seenVoices = vo; repaint (kW - 160, kH - 28, 160, 28); }
     // CHARACTER himmeänä, kun suodin ei käytä sitä
@@ -701,6 +765,35 @@ void TaikinaEditor::filesDropped (const juce::StringArray& f, int, int)
             break;
         }
     repaint();
+}
+void TaikinaEditor::showEditMenu()
+{
+    using P = TaikinaProcessor;
+    const bool has = proc.currentSample() != nullptr;
+    juce::PopupMenu m, st, rs;
+    st.addItem (P::edExtreme4 + 1, "x4"); st.addItem (P::edExtreme8 + 1, "x8"); st.addItem (P::edExtreme16 + 1, "x16");
+    for (int i : { 1, 2, 4, 8, 16 }) { rs.addItem (100 + i, "HOLD " + juce::String (i) + " s, WITH FX"); }
+    rs.addSeparator();
+    for (int i : { 1, 2, 4, 8, 16 }) { rs.addItem (200 + i, "HOLD " + juce::String (i) + " s, WITHOUT FX"); }
+    m.addSectionHeader ("SAMPLE");
+    m.addItem (P::edCrop + 1, "CROP TO S - E", has); m.addItem (P::edTrim + 1, "TRIM SILENCE", has);
+    m.addItem (P::edNormalize + 1, "NORMALIZE", has); m.addItem (P::edFade + 1, "FADE EDGES", has); m.addItem (P::edReverse + 1, "REVERSE", has);
+    m.addSectionHeader ("CREATE");
+    m.addItem (P::edSeamless + 1, "SEAMLESS LOOP (whole sample)", has);
+    m.addSubMenu ("EXTREME STRETCH", st, has); m.addSubMenu ("RESAMPLE CURRENT SOUND", rs, has);
+    m.addSectionHeader ("FILE");
+    m.addItem (300, "EXPORT WAV (next number)", has); m.addItem (301, "OPEN EXPORT FOLDER", proc.exportDir().isDirectory());
+    juce::Component::SafePointer<TaikinaEditor> sp (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editBtn), [sp] (int r)
+    {
+        if (sp == nullptr || r <= 0) return;
+        auto& p = sp->proc;
+        if (r == 301) { p.exportDir().revealToUser(); return; }
+        juce::MouseCursor::showWaitCursor();
+        const auto msg = r == 300 ? p.exportWav() : r > 200 ? p.resample (r - 200, false) : r > 100 ? p.resample (r - 100, true) : p.edit ((P::EditOp) (r - 1));
+        juce::MouseCursor::hideWaitCursor();
+        sp->status (msg);
+    });
 }
 void TaikinaEditor::chooseFile()
 {
