@@ -44,12 +44,36 @@ public:
     juce::String lastError;
     std::shared_ptr<const tk::Sample> currentSample() const { return published; }
     juce::File samplePath;
+    // EDIT: muokkaukset alkuperäiseen dataan, palauttavat tilarivin tekstin. UNDO palauttaa samplen ja kaikki säädöt.
+    enum EditOp { edCrop = 0, edTrim, edNormalize, edFade, edReverse, edSeamless, edExtreme4, edExtreme8, edExtreme16,
+                  edKeepTone, edKeepHits, edGate, edBlur };
+    juce::String edit (EditOp op);
+    juce::String resample (double holdSec, bool withFx);  // soittaa juurisävelen kaikkine säätöineen uudeksi sampleksi ja nollaa säädöt
+    juce::String undo();
+    // sample B (MORPH)
+    struct Raw { std::vector<float> L, R; int ch = 1; double rate = 48000.0, rootHz = -1.0; juce::String name; bool edited = false; juce::File path; };
+    bool loadSampleB (const juce::File& f);
+    juce::String copyToB();                              // nykyinen sample B:ksi
+    juce::String swapAB();
+    std::shared_ptr<const tk::Sample> currentSampleB() const { return publishedB; }
+    juce::String applyPreset (int index);                // UNDO palauttaa
+    // WARP-merkit ja SLICE-kuvio: käyttöliittymä kirjoittaa, äänisäie lukee; tallentuvat tilaan
+    std::atomic<int> warpN { 0 }; std::array<std::atomic<float>, tk::kWarp> warpPos {}; std::array<std::atomic<float>, tk::kWarp + 1> warpSpd {};
+    tk::Warp warp() const;
+    void setWarp (const tk::Warp& w);
+    std::array<std::atomic<int>, tk::kSeqSteps> seqSlice {}; std::array<std::atomic<bool>, tk::kSeqSteps> seqRev {};
+    std::atomic<int> seqShown { -1 };                    // soiva askel (-1 = kuvio ei soi)
+    int sliceCount() const;                              // palojen määrä nykyisillä säädöillä
+    bool canUndo() const { return ! undos.empty(); }
+    juce::String exportWav();                            // seuraava vapaa numero, ei ikkunoita: Musiikki/Taikina/<nimi>_001.wav
+    juce::File exportDir() const;
     juce::String autoLoop();                            // AUTO LOOP: hakee saumattomat kohdat ja asettaa LOOP START / END
     void rebuildNow();
     void syncFx (bool force);                            // efektipaikat: uusi olio, kun tyyppi vaihtuu (viestisäie, ajastin kutsuu)
     void swapFx (int a, int b);                          // efektipaikkojen järjestys: vaihtaa kahden paikan kaikki arvot                                  // FLATTEN-muutos heti (muuten ajastin, viive 250 ms)
     std::atomic<int> sampleVersion { 0 };               // kasvaa, kun sample vaihtuu (käyttöliittymä)
     std::atomic<int> voicesLit { 0 };
+    std::atomic<float> playPos { -1.0f };               // viimeisimmän äänen lukukohta 0..1 (-1 = hiljaa)
 
     // STEP SEQ -kuviot (LFO 1-3, 32 askelta, -1..1): käyttöliittymä kirjoittaa, äänisäie lukee; tallentuvat tilaan
     std::array<std::array<std::atomic<float>, tk::kSteps>, tk::kLfos> steps;
@@ -81,6 +105,23 @@ private:
     const tk::Sample* active = nullptr;                  // äänisäikeen oma
     tk::FlattenOpts builtWith;
     juce::uint32 flatChangedAt = 0;
+    std::atomic<double> shownBpm { 120.0 };
+    bool edited = false;                                 // muokattu sample tallennetaan projektin sisään
+    mutable juce::String embedded; mutable int embeddedFor = -1; int origVersion = 0;   // pakattu versio, tehdään vain kun data on muuttunut
+    struct Undo { std::vector<float> L, R; int ch; double rate, rootHz; juce::String name; bool edited; juce::File path; std::shared_ptr<const Raw> b; juce::ValueTree state; };
+    std::deque<Undo> undos;
+    std::shared_ptr<const Raw> rawB; std::shared_ptr<tk::Sample> publishedB; std::deque<std::shared_ptr<tk::Sample>> keepB;
+    std::atomic<const tk::Sample*> pendingB { nullptr };
+    mutable juce::String packedB; mutable std::shared_ptr<const Raw> packedBFor;
+    void setB (std::shared_ptr<const Raw> r);
+    bool readFile (const juce::File& f, Raw& out);
+    static juce::String pack (const std::vector<float>& L, const std::vector<float>& R, int ch, double rate);
+    bool unpack (const juce::String& data, Raw& out);
+    void writeExtras (juce::ValueTree& t) const;         // kuviot ja merkit tilaan / tilasta
+    void readExtras (const juce::ValueTree& t);
+    void pushUndo();
+    void setOriginal (std::vector<float> L, std::vector<float> R, int ch, double rate, double rootHz, const juce::String& name, bool isEdited);
+    const juce::String& embeddedAudio() const;
     int themeIdx = 0;
     // efektit: viestisäie omistaa, äänisäie vaihtaa versionumeron muuttuessa
     struct FxSlot

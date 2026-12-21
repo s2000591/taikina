@@ -55,6 +55,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;   // WARP: merkki lisää / pois
     std::function<void()> onLoad;
 private:
     float get (const char* id) const;
@@ -64,6 +65,26 @@ private:
     TaikinaProcessor& proc;
     int dragging = -1;
     juce::RangedAudioParameter* dragPrm = nullptr;
+    // WARP
+    bool warpOn() const;
+    int warpHit (float x) const;      // merkin numero tai -1
+    int warpSeg = -1, warpMark = -1; float spdStart = 1.0f;
+};
+
+// SLICE-kuvio: askeleet vaakaan, palat pystyyn. Vedä = piirrä, oikea klikkaus = tauko, sidos, takaperin ja valmiit kuviot.
+class PatternView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    PatternView (TaikinaProcessor& p, int area);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+private:
+    int steps() const;
+    int stepAt (float x) const;
+    void draw (const juce::MouseEvent&);
+    juce::Rectangle<float> grid() const { return getLocalBounds().toFloat().reduced (6.0f).withTrimmedTop (14.0f); }
+    TaikinaProcessor& proc; int area;
 };
 
 // LFO:n näkymä: STEP SEQ -kuvion piirto (vedä = piirrä, oikea klikkaus = valikko) tai muilla tyypeillä arvon jälki
@@ -127,6 +148,7 @@ public:
     int shownMode = -1, page = 0;
     void status (const juce::String& s) { statusText = s; statusAt = juce::Time::getMillisecondCounter(); repaint (0, kH - 28, kW, 28); }
     void applyTheme();
+    void refreshNow() { timerCallback(); }   // kuvakaappaukset: ajastin ei ehdi käydä
 
 private:
     void timerCallback() override;
@@ -138,14 +160,18 @@ private:
     std::vector<std::unique_ptr<tkui::Row>> rows;
     struct Section { juce::String name; juce::Rectangle<int> r; int area; int page; };
     std::vector<Section> sections;
-    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" };
+    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" }, editBtn { "EDIT" }, undoBtn { "UNDO" }, presetBtn { "PRESETS" }, bBtn { "LOAD B" };
+    std::unique_ptr<tkui::PatternView> pattern; int shownStep = -2, shownWarp = -1;
+    void showPresetMenu();
+    void chooseFileB();
+    void showEditMenu();
     std::vector<std::unique_ptr<juce::TextButton>> moveBtns;   // efektipaikan siirto vasemmalle / oikealle
     std::vector<std::unique_ptr<tkui::LfoView>> lfoViews;
     std::vector<std::unique_ptr<tkui::EnvView>> envViews;
     int dynTypes[10] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String statusText; juce::uint32 statusAt = 0;
-    int seenVersion = -1, seenVoices = -1;
+    int seenVersion = -1, seenVoices = -1, shownSlice = -1; float seenPos = -1.0f;
     bool dropHover = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaikinaEditor)
 };

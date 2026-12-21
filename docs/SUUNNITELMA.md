@@ -31,3 +31,18 @@ Myöhemmin: lisää kirjaston efektejä (spektriefektit, radiot, oudot), efektik
 Pumin näköinen (päätetyyli, vaihdettavat teemat), mutta **helppo**: pääsivulla olennainen, toisella sivulla
 matriisi ja efektien tarkat säädöt. Moottorikohtaiset säätimet vaihtuvat moottorin mukana.
 Uudet ominaisuudet NEW-merkillä (kuten Pumissa) ensimmäisen version jälkeen.
+
+## v0.2.0 (21.12.2026, käyttäjän toive: C64-samplemoodi, luovat ominaisuudet, äänenmuokkaus ja venytys)
+Tehty: C64 DIGI, CYCLIC, STRETCH POLY + KEEP HITS, SLICE, EDIT / RESAMPLE / UNDO / EXPORT (ks. README).
+
+**C64 DIGIn lisenssi:** Sid-pluginin reSIDfp on GPL:ää. Taikina käyttää omaa mallia (`Source/C64Digi.h`), joten Taikina voi
+jäädä suljetuksi. Älä kopioi tänne koodia Sid-reposta. Tiedostossa ei ole riippuvuuksia: sen voi siirtää kirjastoon.
+
+## v0.3.0 (21.12.2026): kaikki kahdeksan ideaa toteutettu
+FEEDBACK-rakeet, MORPH, WARP, SLICE PATTERN, spektrimuokkaus, C64-lisät (DELTA, SID TONE, presetit), KEEP FORMANT ja FIT.
+Samalla moottori käytiin läpi; korjaukset ovat READMEssä. Rajoituksia: FIT olettaa 4/4-tahdin; FREEZE ja MORPH ovat monoja ja
+niissä on 2048 näytteen viive; KEEP HITSin ajoitus ei ole tarkka, jos WARP-merkki osuu iskujen väliin.
+
+## Ideoita seuraavaksi (Clauden ehdotuksia, käyttäjä ei ole valinnut)
+1. FREEZE ja MORPH stereoksi. 2. MORPHille transientit erikseen (terävät iskut). 3. Kuviolle askelkohtainen sävel ja
+todennäköisyys. 4. Omat presetit levylle. 5. LFO-tyypeiksi Logiikkakohina ja Trancegaten kuviot.

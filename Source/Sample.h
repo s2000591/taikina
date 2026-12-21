@@ -35,15 +35,19 @@ struct Sample
     std::string name;
     // aaltomuodon kuva (käyttöliittymä): huiput 1024 palassa
     std::vector<float> overview;
-    // STRETCH: perusjaksojen merkit (näyte-indeksit, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
-    std::vector<int> marks;
+    // STRETCH: perusjaksojen merkit (näytteinä, murto-osan tarkkuudella, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
+    std::vector<double> marks;
+    double voiced = 0.0;           // osuus energiasta, jossa peräkkäiset jaksot ovat samanlaisia (0..1): alle 0,6 = ei yksiääninen (rummut, soinnut)
+    bool melodic() const { return ! marks.empty() && voiced >= 0.6; }
+    // iskut (STRETCHin KEEP HITS, SLICE HITS): alkukohdat nousevassa järjestyksessä ja voimakkuudet 0..1
+    std::vector<int> onsets; std::vector<float> onsetStr;
     // FREEZE / RESYNTH: spektrianalyysi (enintään 60 s)
     std::shared_ptr<Spectral> spec;
     // lähin merkki kohtaan pos (indeksi marks-taulukkoon)
     int markNear (double pos) const
     {
         if (marks.empty()) return -1;
-        auto it = std::lower_bound (marks.begin(), marks.end(), (int) pos);
+        auto it = std::lower_bound (marks.begin(), marks.end(), pos);
         int i = (int) (it - marks.begin());
         if (i >= (int) marks.size()) i = (int) marks.size() - 1;
         if (i > 0 && std::abs (marks[(size_t) i - 1] - pos) < std::abs (marks[(size_t) i] - pos)) --i;
@@ -53,7 +57,7 @@ struct Sample
     {
         if (marks.size() < 2) return rootHz > 0 ? rate / rootHz : 0.0;
         i = std::clamp (i, 0, (int) marks.size() - 2);
-        return (double) (marks[(size_t) i + 1] - marks[(size_t) i]);
+        return marks[(size_t) i + 1] - marks[(size_t) i];
     }
     float at (int c, int i) const { return (i < 0 || i >= length) ? 0.0f : ch[c][(size_t) i]; }
 };
@@ -118,39 +122,101 @@ inline void flatten (std::vector<float>& L, std::vector<float>& R, int n, double
 
 // Perusjaksojen merkit (PSOLA): ensimmäinen merkki = itseisarvon huippu ensimmäisen jakson sisällä, seuraava haetaan
 // edellisestä jakson päähän (0,8 ... 1,25 x edellinen jakso) parhaalla normalisoidulla korrelaatiolla edellisen jakson
-// kanssa. Seuraa vibratoa ja liukuja (jakso rajataan 0,5 ... 2 x perusjakso). Hiljaisissa kohdissa merkit jatkuvat
+// kanssa. Huippu tarkennetaan näytteiden väliin. Seuraa vibratoa ja liukuja (jakso rajataan 0,5 ... 2 x perusjakso). Hiljaisissa kohdissa merkit jatkuvat
 // tasavälein (ei hyppyjä).
-inline std::vector<int> pitchMarks (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, double rootHz)
+inline std::vector<double> pitchMarks (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, double rootHz, double* voiced = nullptr)
 {
-    std::vector<int> m;
+    double eAll = 1e-12, eGood = 0.0;
+    std::vector<double> m;
     if (rootHz < 25.0 || n < 64 || n > (int) (120.0 * rate)) return m;
     std::vector<float> x ((size_t) n);
     for (int i = 0; i < n; ++i) x[(size_t) i] = 0.5f * (L[(size_t) i] + R[(size_t) i]);
     const double P0 = rate / rootHz;
     int t = 0; { float best = -1; for (int i = 0; i < (int) P0 && i < n; ++i) if (std::abs (x[(size_t) i]) > best) { best = std::abs (x[(size_t) i]); t = i; } }
-    double P = P0;
+    double P = P0, T = t;   // T = tarkka merkki, t = sen lähin näyte. Kokonaisluvut veisivät 880 Hz:n sävelestä jopa 35 senttiä.
     m.reserve ((size_t) (n / P0) + 16);
     while (t < n)
     {
-        m.push_back (t);
+        m.push_back (T);
         const int w = (int) std::lround (P);
         const int lo = t + (int) (0.8 * P), hi = t + (int) (1.25 * P);
         if (hi + w >= n) break;
         double xx = 0; for (int k = 0; k < w; ++k) xx += (double) x[(size_t) (t + k)] * x[(size_t) (t + k)];
-        int bestC = t + w; double bestS = -2.0;
+        int bestC = t + w; double bestS = -2.0, prevS = -2.0, before = -2.0, after = -2.0; bool wantAfter = false;
         if (xx > 1e-9)
             for (int c = lo; c <= hi; ++c)
             {
                 double xy = 0, yy = 0;
                 for (int k = 0; k < w; ++k) { const double a = x[(size_t) (t + k)], b = x[(size_t) (c + k)]; xy += a * b; yy += b * b; }
                 const double sc = yy > 1e-12 ? xy / std::sqrt (xx * yy) : -1.0;
-                if (sc > bestS) { bestS = sc; bestC = c; }
+                if (wantAfter) { after = sc; wantAfter = false; }
+                if (sc > bestS) { bestS = sc; bestC = c; before = prevS; after = -2.0; wantAfter = true; }
+                prevS = sc;
             }
-        const double np = std::clamp ((double) (bestC - t), 0.5 * P0, 2.0 * P0);
-        P = bestS > 0.5 ? np : P;   // epäselvä kohta: jakso ennallaan
-        t += (int) std::lround (bestS > 0.5 ? np : P);
+        eAll += xx; if (bestS > 0.85) eGood += xx;
+        double fine = 0.0;   // korrelaatiohuipun parabolinen tarkennus
+        if (before > -1.5 && after > -1.5) { const double den = before - 2.0 * bestS + after; if (den < -1e-12) fine = std::clamp (0.5 * (before - after) / den, -0.5, 0.5); }
+        const double np = std::clamp (bestC - t + fine, 0.5 * P0, 2.0 * P0);
+        if (bestS > 0.5) P = np;   // epäselvä kohta: jakso ennallaan
+        T += P;
+        t = (int) std::lround (T);
     }
+    if (voiced != nullptr) *voiced = eGood / eAll;
     return m;
+}
+
+// Iskujen haku: kahden kaistan (alle 200 Hz ja esikorostettu yläpää) energian nousu desibeleinä edellisen 30 ms:n
+// keskiarvoon nähden, paikalliset huiput, vähintään 50 ms:n väli. Alkukohta tarkennetaan näytteen tarkkuudella ja
+// siirretään 1 ms aikaisemmaksi (soiton 2 ms:n reunahäivytys ei syö iskua).
+inline void findOnsets (Sample& s)
+{
+    s.onsets.clear(); s.onsetStr.clear();
+    const int H = std::max (32, (int) (0.005 * s.rate)), n = s.length, F = n / H;
+    if (F < 4) return;
+    std::vector<double> lo ((size_t) F), hi ((size_t) F), all ((size_t) F);
+    const double k = 1.0 - std::exp (-6.283185 * 200.0 / s.rate);
+    double y = 0, x1 = 0, top = 0;
+    for (int f = 0; f < F; ++f)
+    {
+        double a = 0, b = 0, c = 0;
+        for (int i = f * H; i < (f + 1) * H; ++i)
+        {
+            const double x = 0.5 * ((double) s.ch[0][(size_t) i] + s.ch[1][(size_t) i]);
+            y += (x - y) * k; const double h = x - 0.95 * x1; x1 = x;
+            a += y * y; b += h * h; c += x * x;
+        }
+        lo[(size_t) f] = a / H; hi[(size_t) f] = b / H; all[(size_t) f] = c / H; top = std::max (top, c / H);
+    }
+    if (top < 1e-9) return;
+    const double fl = top * 1e-4;   // -40 dB: tätä hiljaisempia nousuja ei lasketa
+    std::vector<double> d ((size_t) F, 0.0);
+    for (int f = 0; f < F; ++f)
+    {
+        double pl = 0, ph = 0; for (int j = 1; j <= 6; ++j) if (f - j >= 0) { pl += lo[(size_t) (f - j)] / 6; ph += hi[(size_t) (f - j)] / 6; }
+        const double rl = 10.0 * std::log10 ((lo[(size_t) f] + fl) / (pl + fl)), rh = 10.0 * std::log10 ((hi[(size_t) f] + 0.1 * fl) / (ph + 0.1 * fl));
+        d[(size_t) f] = std::max (0.0, std::max (rl, rh));
+    }
+    int last = -1000000;
+    for (int f = 0; f < F; ++f)
+    {
+        const double v = d[(size_t) f];
+        if (v < 3.0 || (f > 0 && d[(size_t) f - 1] > v) || (f + 1 < F && d[(size_t) f + 1] >= v)) continue;
+        // tarkennus: ensimmäinen näyte, joka ylittää neljänneksen tämän ja seuraavan kehyksen huipusta
+        const int a = std::max (0, (f - 1) * H), b = std::min (n, (f + 2) * H);
+        float before = 0, pk = 0;
+        for (int i = std::max (0, a - H); i < a; ++i) before = std::max (before, std::abs (s.ch[0][(size_t) i] + s.ch[1][(size_t) i]));
+        for (int i = a; i < b; ++i) pk = std::max (pk, std::abs (s.ch[0][(size_t) i] + s.ch[1][(size_t) i]));
+        const float th = std::max (0.25f * pk, std::min (1.1f * before, 0.9f * pk));
+        int at = a; while (at < b && std::abs (s.ch[0][(size_t) at] + s.ch[1][(size_t) at]) < th) ++at;
+        at = std::max (0, at - (int) (0.001 * s.rate));
+        const float str = (float) std::clamp ((v - 3.0) / 21.0, 0.0, 1.0);
+        if (at - last < (int) (0.05 * s.rate))
+        {
+            if (! s.onsets.empty() && str > s.onsetStr.back()) s.onsetStr.back() = str;
+            continue;
+        }
+        s.onsets.push_back (at); s.onsetStr.push_back (str); last = at;
+    }
 }
 
 // Rakentaa soitettavan samplen alkuperäisestä (kanavat, näytetaajuus): analyysi, FLATTEN, yleiskuva.
@@ -173,7 +239,8 @@ inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::
     flatten (s->ch[0], s->ch[1], s->length, rate, s->rootHz, fo);
     float pk = 0; for (int c = 0; c < 2; ++c) for (auto v : s->ch[c]) pk = std::max (pk, std::abs (v));
     s->peak = pk;
-    s->marks = pitchMarks (s->ch[0], s->ch[1], s->length, rate, s->rootHz);
+    s->marks = pitchMarks (s->ch[0], s->ch[1], s->length, rate, s->rootHz, &s->voiced);
+    findOnsets (*s);
     s->spec = analyzeSpectrum (s->ch[0], s->ch[1], s->length, rate);
     s->overview.assign (1024, 0.0f);
     for (int i = 0; i < s->length; ++i)
