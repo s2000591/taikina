@@ -35,8 +35,8 @@ struct Sample
     std::string name;
     // aaltomuodon kuva (käyttöliittymä): huiput 1024 palassa
     std::vector<float> overview;
-    // STRETCH: perusjaksojen merkit (näyte-indeksit, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
-    std::vector<int> marks;
+    // STRETCH: perusjaksojen merkit (näytteinä, murto-osan tarkkuudella, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
+    std::vector<double> marks;
     double voiced = 0.0;           // osuus energiasta, jossa peräkkäiset jaksot ovat samanlaisia (0..1): alle 0,6 = ei yksiääninen (rummut, soinnut)
     bool melodic() const { return ! marks.empty() && voiced >= 0.6; }
     // iskut (STRETCHin KEEP HITS, SLICE HITS): alkukohdat nousevassa järjestyksessä ja voimakkuudet 0..1
@@ -47,7 +47,7 @@ struct Sample
     int markNear (double pos) const
     {
         if (marks.empty()) return -1;
-        auto it = std::lower_bound (marks.begin(), marks.end(), (int) pos);
+        auto it = std::lower_bound (marks.begin(), marks.end(), pos);
         int i = (int) (it - marks.begin());
         if (i >= (int) marks.size()) i = (int) marks.size() - 1;
         if (i > 0 && std::abs (marks[(size_t) i - 1] - pos) < std::abs (marks[(size_t) i] - pos)) --i;
@@ -57,7 +57,7 @@ struct Sample
     {
         if (marks.size() < 2) return rootHz > 0 ? rate / rootHz : 0.0;
         i = std::clamp (i, 0, (int) marks.size() - 2);
-        return (double) (marks[(size_t) i + 1] - marks[(size_t) i]);
+        return marks[(size_t) i + 1] - marks[(size_t) i];
     }
     float at (int c, int i) const { return (i < 0 || i >= length) ? 0.0f : ch[c][(size_t) i]; }
 };
@@ -122,39 +122,44 @@ inline void flatten (std::vector<float>& L, std::vector<float>& R, int n, double
 
 // Perusjaksojen merkit (PSOLA): ensimmäinen merkki = itseisarvon huippu ensimmäisen jakson sisällä, seuraava haetaan
 // edellisestä jakson päähän (0,8 ... 1,25 x edellinen jakso) parhaalla normalisoidulla korrelaatiolla edellisen jakson
-// kanssa. Seuraa vibratoa ja liukuja (jakso rajataan 0,5 ... 2 x perusjakso). Hiljaisissa kohdissa merkit jatkuvat
+// kanssa. Huippu tarkennetaan näytteiden väliin. Seuraa vibratoa ja liukuja (jakso rajataan 0,5 ... 2 x perusjakso). Hiljaisissa kohdissa merkit jatkuvat
 // tasavälein (ei hyppyjä).
-inline std::vector<int> pitchMarks (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, double rootHz, double* voiced = nullptr)
+inline std::vector<double> pitchMarks (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, double rootHz, double* voiced = nullptr)
 {
     double eAll = 1e-12, eGood = 0.0;
-    std::vector<int> m;
+    std::vector<double> m;
     if (rootHz < 25.0 || n < 64 || n > (int) (120.0 * rate)) return m;
     std::vector<float> x ((size_t) n);
     for (int i = 0; i < n; ++i) x[(size_t) i] = 0.5f * (L[(size_t) i] + R[(size_t) i]);
     const double P0 = rate / rootHz;
     int t = 0; { float best = -1; for (int i = 0; i < (int) P0 && i < n; ++i) if (std::abs (x[(size_t) i]) > best) { best = std::abs (x[(size_t) i]); t = i; } }
-    double P = P0;
+    double P = P0, T = t;   // T = tarkka merkki, t = sen lähin näyte. Kokonaisluvut veisivät 880 Hz:n sävelestä jopa 35 senttiä.
     m.reserve ((size_t) (n / P0) + 16);
     while (t < n)
     {
-        m.push_back (t);
+        m.push_back (T);
         const int w = (int) std::lround (P);
         const int lo = t + (int) (0.8 * P), hi = t + (int) (1.25 * P);
         if (hi + w >= n) break;
         double xx = 0; for (int k = 0; k < w; ++k) xx += (double) x[(size_t) (t + k)] * x[(size_t) (t + k)];
-        int bestC = t + w; double bestS = -2.0;
+        int bestC = t + w; double bestS = -2.0, prevS = -2.0, before = -2.0, after = -2.0; bool wantAfter = false;
         if (xx > 1e-9)
             for (int c = lo; c <= hi; ++c)
             {
                 double xy = 0, yy = 0;
                 for (int k = 0; k < w; ++k) { const double a = x[(size_t) (t + k)], b = x[(size_t) (c + k)]; xy += a * b; yy += b * b; }
                 const double sc = yy > 1e-12 ? xy / std::sqrt (xx * yy) : -1.0;
-                if (sc > bestS) { bestS = sc; bestC = c; }
+                if (wantAfter) { after = sc; wantAfter = false; }
+                if (sc > bestS) { bestS = sc; bestC = c; before = prevS; after = -2.0; wantAfter = true; }
+                prevS = sc;
             }
         eAll += xx; if (bestS > 0.85) eGood += xx;
-        const double np = std::clamp ((double) (bestC - t), 0.5 * P0, 2.0 * P0);
-        P = bestS > 0.5 ? np : P;   // epäselvä kohta: jakso ennallaan
-        t += (int) std::lround (bestS > 0.5 ? np : P);
+        double fine = 0.0;   // korrelaatiohuipun parabolinen tarkennus
+        if (before > -1.5 && after > -1.5) { const double den = before - 2.0 * bestS + after; if (den < -1e-12) fine = std::clamp (0.5 * (before - after) / den, -0.5, 0.5); }
+        const double np = std::clamp (bestC - t + fine, 0.5 * P0, 2.0 * P0);
+        if (bestS > 0.5) P = np;   // epäselvä kohta: jakso ennallaan
+        T += P;
+        t = (int) std::lround (T);
     }
     if (voiced != nullptr) *voiced = eGood / eAll;
     return m;

@@ -9,6 +9,8 @@
 //     8580: oikeat, tasaväliset tikkaat mutta heikompi signaali eli enemmän kohinaa.
 //   - PWM: vaihtoehtoinen digi-tekniikka: jokainen näyte on yksi pulssi, jonka leveys on näytteen arvo. Kirjoitustahti
 //     kuuluu vinkunana (vaimennettu 12 %:iin, muuten se peittäisi samplen).
+//   - DELTA: 1 bitti näytettä kohden: jokainen kirjoitus siirtää tasoa askeleen ylös tai alas. BITS määrää askeleen (pieni
+//     askel ei ehdi mukaan nopeisiin ääniin: pehmeä, suriseva).
 //   - BADLINES: videopiiri pysäyttää prosessorin joka 8. juovalla (PAL: 63 kelloa / juova, 312 juovaa, 43 kelloa), ja
 //     sille osuva kirjoitus myöhästyy. 50 % = noin oikea määrä, 100 % = liioiteltu (kuin ruutu täynnä spritejä).
 //   - Lähtö: 16 Hz ylipäästö ja 16 kHz alipäästö.
@@ -19,7 +21,7 @@
 
 namespace c64
 {
-enum Chip { ch6581 = 0, ch8580, chPwm, chClean, chCount };
+enum Chip { ch6581 = 0, ch8580, chPwm, chClean, chDelta, chCount };
 
 struct DigiParams { double rate = 8000.0; int bits = 4, chip = ch6581; bool keyClock = true; double crunch = 0.0, bad = 0.5, hiss = 0.1; };
 
@@ -60,8 +62,9 @@ public:
     void reset (uint32_t seed)
     {
         next = 0.0; pendT = -1.0; cycles = 0.0; rs = seed | 1u; started = false;
-        for (int c = 0; c < 2; ++c) { held[c] = pend[c] = 0.0; hp[c] = lp[c] = 0.0; }
+        for (int c = 0; c < 2; ++c) { held[c] = pend[c] = 0.0; hp[c] = lp[c] = dl[c] = 0.0; }
     }
+    double volume() const { return 0.25 * (held[0] + held[1]) + 0.5; }   // rekisterin arvo nyt 0..1: sama rekisteri säätää myös SIDin äänien voimakkuutta
     // Yksi ulostulonäyte. ratio = sävelsuhde, read (t, step, l, r) = lähteen arvo (-1..1, normalisoitu) hetkellä
     // t (0..1 tämän näytteen sisällä), step = lähteen näytteitä kirjoitusten välillä / ratio-yksikössä (suodatusta varten).
     template <class Read> void tick (const DigiParams& p, double ratio, double fs, Read&& read, double& l, double& r)
@@ -85,7 +88,12 @@ public:
             {
                 double a = 0.0, b = 0.0;
                 read (std::min (next, 1.0), per, a, b);
-                pend[0] = quant (a, p); pend[1] = quant (b, p);
+                if (p.chip == chDelta)
+                {
+                    const double st = std::pow (2.0, -0.5 * std::clamp (p.bits, 1, 8));
+                    pend[0] = dl[0] = std::clamp (dl[0] + (a >= dl[0] ? st : -st), -1.0, 1.0); pend[1] = dl[1] = std::clamp (dl[1] + (b >= dl[1] ? st : -st), -1.0, 1.0);
+                }
+                else { pend[0] = quant (a, p); pend[1] = quant (b, p); }
                 if (pendT < 0.0) pendT = next + delay (cycles + next * cyc, p.bad) / cyc;   // edellinen vielä odottaa: arvo korvautuu
                 next += per;
             }
@@ -144,7 +152,7 @@ private:
     }
     double rnd() { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return (rs >> 8) * (1.0 / 8388608.0) - 1.0; }
     double next = 0.0, pendT = -1.0, cycles = 0.0, start = 0.0, width = 1.0;
-    double held[2] {}, pend[2] {}, hp[2] {}, lp[2] {};
+    double held[2] {}, pend[2] {}, hp[2] {}, lp[2] {}, dl[2] {};
     uint32_t rs = 1; bool started = false;
 };
 } // namespace c64

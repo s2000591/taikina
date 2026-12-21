@@ -42,6 +42,13 @@ static std::vector<float> play (tk::Engine& e, int note, double sec, double fs, 
     return L;
 }
 
+static double band_ (const std::vector<float>& x, double hz, double t0, double fs)
+{
+    double re = 0, im = 0; const int a = (int) (t0 * fs), N = 19200;
+    for (int i = 0; i < N && a + i < (int) x.size(); ++i) { const double w = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N), t = 2 * tk::kPi * hz * i / fs; re += x[(size_t) (a + i)] * w * std::cos (t); im += x[(size_t) (a + i)] * w * std::sin (t); }
+    return 4.0 * std::sqrt (re * re + im * im) / N;
+}
+
 int main()
 {
     const double fs = 48000.0;
@@ -442,6 +449,91 @@ int main()
         check (std::abs (L.front() - L.back()) <= 1.5 * step, "EDIT saumaton looppi: sauman hyppy " + std::to_string (std::abs (L.front() - L.back())) + " (suurin askel " + std::to_string (step) + ")");
         L.assign (9600, 0.0f); std::fill (L.begin() + 2000, L.begin() + 5000, 0.5f); R = L; tk::edit::trim (L, R, sr);
         check (L.size() > 3000 && L.size() < 3400, "EDIT TRIM: " + std::to_string (L.size()) + " näytettä");
+    }
+    // ===================== v0.3.0: korjatut bugit (jokainen mitattu rikki v0.2.0:ssa)
+    {
+        auto sine = [&] (double hz, double sec, double am = 0.5) { std::vector<float> x ((size_t) (sec * fs)); for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (am * std::sin (2 * tk::kPi * hz * (double) i / fs)); return x; };
+        auto rms = [&] (const std::vector<float>& x, double t0, double t1) { double e = 0; int c = 0; for (int i = (int) (t0 * fs); i < (int) (t1 * fs) && i < (int) x.size(); ++i) { e += x[(size_t) i] * x[(size_t) i]; ++c; } return std::sqrt (e / std::max (1, c)); };
+        auto pk = [&] (const std::vector<float>& x) { double m = 0; for (auto v : x) m = std::max (m, (double) std::abs (v)); return m; };
+        const auto sx = sine (220, 2); auto sn = tk::build (sx, sx, 1, fs, "s", off, 220.0);
+        auto eng = std::make_unique<tk::Engine>(); auto& e = *eng; e.prepare (fs); e.setSample (sn.get());
+        tk::Params b; b.cutoff = 20000; b.velAmp = 0; b.autoRoot = false; b.root = 57;
+        auto go = [&] (const tk::Params& q, int note, double sec, double rel = 1e9) { e.allNotesOff (true); e.setParams (q); auto y = play (e, note, sec, fs, rel); return y; };
+        const std::string M[] = { "CLASSIC", "STRETCH", "GRAIN", "", "", "DIGI", "CYCLIC" };
+        for (int m : { 1, 2, 6 })
+        {
+            auto q = b; q.mode = m; q.reverse = true; const double r1 = rms (go (q, 57, 1.0), 0.1, 0.9);
+            q.reverse = false; q.speed = -1; const double r2 = rms (go (q, 57, 1.0), 0.1, 0.9);
+            check (r1 > 0.2 && r2 > 0.2, M[m] + ": REVERSE " + std::to_string (r1) + " ja SPEED -100 % " + std::to_string (r2) + " soivat");
+            auto z = sx; for (size_t i = 24000; i < z.size(); ++i) z[i] *= 0.1f;
+            auto t = tk::build (z, z, 1, fs, "s", off, 220.0); e.setSample (t.get()); q.speed = 1; q.loopMode = tk::lpForward; q.loopStart = 0.5f; q.loopEnd = 0.75f;
+            check (rms (go (q, 57, 0.5), 0.05, 0.4) > 0.2, M[m] + ": loopin eteen jäävä alku kuuluu"); e.setSample (sn.get());
+        }
+        {   // REVERSE venytysmoottorissa = oikeasti takaperin: nouseva sample laskee
+            auto z = sx; for (size_t i = 0; i < z.size(); ++i) z[i] *= (float) i / (float) z.size();
+            auto t = tk::build (z, z, 1, fs, "s", off, 220.0); e.setSample (t.get()); auto q = b; q.mode = tk::emStretch; q.stAlgo = tk::saPoly; q.reverse = true; q.speed = 0.5f;
+            auto y = go (q, 57, 4.2); check (rms (y, 0.2, 0.6) > 2.0 * rms (y, 3.0, 3.4) && endOf (y) > 3.6, "POLY REVERSE 50 %: laskee ja kestää " + std::to_string (endOf (y)) + " s"); e.setSample (sn.get());
+        }
+        auto levels = [&] (const std::vector<float>& y) { double lo = 9, hi = 0; for (double t = 0.1; t < 2.8; t += 0.01) { const double r = rms (y, t, t + 0.01); lo = std::min (lo, r); hi = std::max (hi, r); } return 20 * std::log10 (hi / lo); };
+        { auto q = b; q.loopMode = 1; q.loopStart = 0; q.loopEnd = 0.5f; q.xfade = 0.2f; const double d1 = levels (go (q, 57, 3)); q.loopStart = 0.25f; q.loopEnd = 0.75f; const double d2 = levels (go (q, 57, 3));
+          check (d1 < 1.0 && d2 < 1.0, "XFADE: sauman tasovaihtelu " + std::to_string (d1) + " dB (LOOP START 0), " + std::to_string (d2) + " dB (samanvaiheinen)"); }
+        { auto q = b; q.reso = 1; q.cutoff = 1500; q.env[0].adsr.r = 0.05f; auto y = go (q, 57, 1.0, 0.5); size_t last = 0; for (size_t i = 0; i < y.size(); ++i) if (y[i] != 0) last = i;
+          check (rms (y, last / fs - 0.005, last / fs) < 1e-3, "itsevärähtelevä suodin vaimenee releasessa, ei katkea"); }
+        { auto q = b; q.polyphony = 1; e.allNotesOff (true); e.setParams (q); float l[64], r[64]; for (int n : { 57, 60, 64, 67 }) { e.noteOn (n, 1); for (int i = 0; i < 8; ++i) e.render (l, r, 64); } for (int i = 0; i < 100; ++i) e.render (l, r, 64);
+          check (e.activeVoices() == 1, "MONO: neljä nopeaa nuottia, soi " + std::to_string (e.activeVoices())); }
+        { std::vector<float> z ((size_t) (2 * fs)); uint32_t rs = 5; for (auto& v : z) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; v = (float) ((rs >> 8) / 16777216.0 - 0.5); } auto t = tk::build (z, z, 1, fs, "n", off, 0.0); e.setSample (t.get());
+          auto q = b; q.root = 60; q.mode = tk::emGrain; q.grSpray = 0.3f; q.speed = 0; q.scan = 0.4f; q.grSize = 1.0f; q.grDensity = 20; const double r1 = rms (go (q, 57, 4), 2, 4); q.grDensity = 200; const double r2 = rms (go (q, 57, 4), 2, 4);
+          check (r2 > 0.8 * r1, "GRAIN DENSITY 200 / SIZE 1 s ei hiljene: " + std::to_string (r1) + " -> " + std::to_string (r2)); e.setSample (sn.get()); }
+        {
+            std::vector<float> z ((size_t) (2 * fs)); for (size_t i = 0; i < z.size(); ++i) for (int h = 1; h < 30; ++h) z[i] += (float) (0.2 / h * std::sin (2 * tk::kPi * 220 * h * (double) i / fs));
+            auto t = tk::build (z, z, 1, fs, "s", off, 220.0); e.setSample (t.get()); auto q = b; q.mode = tk::emStretch; auto y = go (q, 88, 1.0);
+            const int N = 16384; std::vector<std::complex<float>> X ((size_t) N); for (int i = 0; i < N; ++i) X[(size_t) i] = (float) (y[(size_t) (24000 + i)] * (0.42 - 0.5 * std::cos (2 * tk::kPi * i / N) + 0.08 * std::cos (4 * tk::kPi * i / N))); tk::fft (X.data(), N, false);
+            double ha = 0, ot = 0; const double f0 = 220 * std::exp2 (31 / 12.0); for (int k = 8; k < N / 2; ++k) { const double f = k * fs / N, u = f / f0; (std::abs (u - std::round (u)) * f0 < 4 * fs / N && u > 0.5 ? ha : ot) += std::norm (X[(size_t) k]); }
+            check (10 * std::log10 (ot / ha) < -45, "MELODIC +31 st: rahina " + std::to_string (10 * std::log10 (ot / ha)) + " dB (oli -21)"); e.setSample (sn.get());
+        }
+        { std::vector<float> z (48000); for (int i = 0; i < 4800; ++i) z[(size_t) i] = (float) (0.9 * std::exp (-i / 100.0)); auto t = tk::build (z, z, 1, fs, "k", off, 0.0); e.setSample (t.get()); auto q = b; q.root = 60; q.env[0].adsr.a = 0.0005f; const double h = pk (go (q, 60, 0.1)); check (h > 0.75, "terävä alku säilyy: " + std::to_string (h) + " / 0,9 (oli 0,33)"); e.setSample (sn.get()); }
+        { std::vector<float> z ((size_t) (2 * fs)); for (size_t i = (size_t) fs; i < z.size(); ++i) z[i] = 0.8f * (float) std::sin ((double) i * 0.3); auto t = tk::build (z, z, 1, fs, "k", off, 0.0); e.setSample (t.get()); double w = 0;
+          for (int m : { 0, 1, 2, 5, 6 }) { auto q = b; q.root = 60; q.sliceMode = tk::slGrid; q.sliceGrid = 0; q.stAlgo = tk::saPoly; q.mode = m; q.digi.hiss = 0; w = std::max (w, pk (go (q, 36, 1.6))); } check (w < 0.06, "SLICE: seuraava pala ei vuoda (" + std::to_string (w) + ")"); e.setSample (sn.get()); }
+
+        // ===================== v0.3.0: ideat
+        { auto q = b; q.mode = tk::emGrain; q.end = 0.1f; q.grFb = 0.95f; q.grDensity = 40; q.grSize = 0.12f; auto y = go (q, 57, 8.0, 7.0); const double a = rms (y, 0.05, 0.2), c = rms (y, 5, 6); double worst = pk (y);
+          q.grFb = 0.4f; auto y2 = go (q, 57, 8.0); check (c > 0.5 * a && worst <= 1.6 && endOf (y) < 7.6 && endOf (y2) < 6.0, "FEEDBACK 95 %: 0,2 s:n sample soi 6 s:n kohdalla (" + std::to_string (c) + "), huippu " + std::to_string (worst) + "; 40 % hiipuu " + std::to_string (endOf (y2)) + " s:ssa");
+          q.grFb = 1.0f; q.grFbPitch = 12; y = go (q, 57, 3.0); double up = 0; for (double hz : { 440.0, 880.0, 1760.0, 3520.0, 7040.0 }) up += band_ (y, hz, 0.5, fs); check (up > 0.03 && up > 3 * band_ (y, 220, 0.5, fs), "FB PITCH +12: oktaavit ylöspäin " + std::to_string (up) + ", 220 Hz " + std::to_string (band_ (y, 220, 0.5, fs))); }
+        { const auto bx = sine (330, 2); auto B = tk::build (bx, bx, 1, fs, "b", off, 0.0); auto A0 = tk::build (sx, sx, 1, fs, "a", off, 0.0); e.setSample (A0.get()); e.setSampleB (B.get()); auto q = b; q.root = 60; q.mode = tk::emMorph; q.speed = 0; q.scan = 0.5f; q.blur = 0; std::string t; bool ok = true;
+          for (float m : { 0.0f, 0.5f, 1.0f }) { q.morph = m; auto y = go (q, 60, 1.5); const double fa = band_ (y, 220, 0.5, fs), fb = band_ (y, 330, 0.5, fs); t += " " + std::to_string (fa).substr (0, 5) + "/" + std::to_string (fb).substr (0, 5); ok &= m == 0 ? fa > 0.3 && fb < 0.01 : m == 1 ? fb > 0.3 && fa < 0.01 : fa > 0.1 && fb > 0.1; }
+          check (ok, "MORPH BLEND 0 / 50 / 100 % (220 / 330 Hz):" + t);
+          auto B2 = tk::build (bx, bx, 1, fs, "b", off, 330.0); e.setSample (sn.get()); e.setSampleB (B2.get()); q.root = 57; q.morph = 1; auto y = go (q, 57, 1.5); check (band_ (y, 220, 0.5, fs) > 0.3, "MORPH virittää B:n A:n säveleen");
+          for (int ty = 1; ty < tk::moCount; ++ty) { q.morphType = ty; y = go (q, 57, 1.0); check (pk (y) > 0.1 && pk (y) < 1.6, std::string ("MORPH ") + tk::morphNames()[(size_t) ty] + ": huippu " + std::to_string (pk (y))); } e.setSampleB (nullptr); }
+        { auto q = b; q.mode = tk::emStretch; q.stAlgo = tk::saPoly; q.warpOn = true; q.warp.n = 1; q.warp.pos[0] = 0.5f; q.warp.spd[0] = 0.5f; q.warp.spd[1] = 2.0f; const double d1 = endOf (go (q, 57, 4)); q.fit = 4; e.setTransport (120, 0, false); const double d2 = endOf (go (q, 57, 6)); q.warpOn = false; const double d3 = endOf (go (q, 57, 6)); q.fit = 2; const double d4 = endOf (go (q, 57, 6));
+          check (std::abs (d1 - 2.5) < 0.08 && std::abs (d2 - 4) < 0.08 && std::abs (d3 - 4) < 0.08 && std::abs (d4 - 1) < 0.08, "WARP 50 % / 200 %: " + std::to_string (d1) + " s (2,5); FIT 2 tahtia " + std::to_string (d2) + " ja ilman WARPia " + std::to_string (d3) + " s (4), 2 iskua " + std::to_string (d4) + " s (1)"); }
+        {   // kuvio: palat 0..3 = 200, 400, 800, 1600 Hz, järjestys 3, tauko, 1, jatkuu; 120 BPM, 1/8
+            std::vector<float> z ((size_t) (2 * fs)); for (size_t i = 0; i < z.size(); ++i) z[i] = (float) (0.5 * std::sin (2 * tk::kPi * 200 * (1 << (i * 4 / z.size())) * (double) i / fs));
+            auto t = tk::build (z, z, 1, fs, "p", off, 0.0); e.setSample (t.get()); auto q = b; q.root = 60; q.sliceMode = tk::slGrid; q.sliceGrid = 1; q.seqOn = true; q.seqRate = 6; q.seqSteps = 4;
+            e.setSeqStep (0, 3, false); e.setSeqStep (1, tk::Engine::kRest, false); e.setSeqStep (2, 1, true); e.setSeqStep (3, tk::Engine::kTie, false);
+            e.setTransport (120, 0, false); auto y = go (q, 36, 2.2, 1.9); auto f = [&] (double hz, double at) { double re = 0, im = 0; for (int i = 0; i < 4800; ++i) { const double w = 2 * tk::kPi * hz * i / fs, x = y[(size_t) (at * fs) + (size_t) i]; re += x * std::cos (w); im += x * std::sin (w); } return std::sqrt (re * re + im * im) / 2400; };
+            check (f (1600, 0.1) > 0.3 && rms (y, 0.32, 0.48) < 0.01 && f (400, 0.6) > 0.3 && f (400, 0.8) > 0.3 && f (1600, 1.1) > 0.3 && rms (y, 2.15, 2.2) < 0.02, "SLICE PATTERN: pala, tauko, takaperin, jatkuu, kierros alusta, vapautus hiljentää");
+            // isännän tahdissa: aloitus ppq 0,3 -> seuraava askel 0,5 (0,1 s)
+            e.allNotesOff (true); e.setParams (q); std::vector<float> L ((size_t) (0.5 * fs)), R (L.size()); e.noteOn (36, 1); for (int i = 0; i < (int) L.size(); i += 480) { e.setTransport (120, 0.3 + 0.02 * (i / 480), true); if (i == 0) { e.allNotesOff (true); e.noteOn (36, 1); } e.render (L.data() + i, R.data() + i, 480); }
+            size_t first = 0; while (first < L.size() && std::abs (L[first]) < 0.01f) ++first; e.setTransport (120, 0, false);
+            check (std::abs (first / fs - 0.6) < 0.01 || std::abs (first / fs - 0.35) < 0.01, "SLICE PATTERN isännän tahdissa: ensimmäinen ääni " + std::to_string (first / fs) + " s (askel 1 on tauko, askel 2 alkaa 0,35 s)"); e.setSample (sn.get());
+        }
+        {   // KEEP FORMANT: kaksi säveltä 1 kHz:n formantilla, oktaavi ylös
+            std::vector<float> z ((size_t) (2 * fs)); for (size_t i = 0; i < z.size(); ++i) for (double f0 : { 110.0, 138.6 }) for (int h = 1; h < 40; ++h) { const double f = f0 * h; z[i] += (float) (0.05 * std::exp (-std::pow ((f - 1000) / 350, 2)) * std::sin (2 * tk::kPi * f * (double) i / fs + h)); }
+            auto t = tk::build (z, z, 1, fs, "f", off, 0.0); e.setSample (t.get()); auto q = b; q.root = 60; q.mode = tk::emStretch; q.stAlgo = tk::saPoly;
+            const double c0 = centroid (go (q, 60, 1), 0.4), c1 = centroid (go (q, 72, 1), 0.4); q.stForm = true; auto y0 = go (q, 60, 1); const double c2 = centroid (go (q, 72, 1), 0.4); auto g = q; g.stForm = false; auto y1 = go (g, 60, 1);
+            double er = 0, en = 0; for (int i = 9600; i < 40000; ++i) { er += std::pow (y0[(size_t) i] - y1[(size_t) i], 2); en += y1[(size_t) i] * y1[(size_t) i]; }
+            check (c1 > 1.7 * c0 && c2 < 1.25 * c0 && 10 * std::log10 (er / en) < -20, "KEEP FORMANT +12 st: väri " + std::to_string (c0) + " Hz -> " + std::to_string (c2) + " (ilman " + std::to_string (c1) + "), juurisävelellä muuttumaton (" + std::to_string (10 * std::log10 (er / en)) + " dB)");
+            for (int i = 0; i < 16; ++i) { e.noteOn (50 + i, 1); } double worst = 0, sum = 0; float l[128], r[128]; for (int i = 0; i < 300; ++i) { const auto t0 = std::chrono::steady_clock::now(); e.render (l, r, 128); const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count(); worst = std::max (worst, ms); sum += ms; } std::printf ("        KEEP FORMANT 16 ääntä: keskimäärin %.2f ms, pahin %.2f ms / 2.67 ms\n", sum / 300, worst); e.setSample (sn.get());
+        }
+        { auto q = b; q.mode = tk::emDigi; q.digi.hiss = 0; q.digi.chip = c64::chDelta; auto y = go (q, 57, 1); check (band_ (y, 220, 0.3, fs) > 0.3, "DIGI DELTA soi (" + std::to_string (band_ (y, 220, 0.3, fs)) + ")");
+          q.digi.chip = 0; q.root = 45; q.keytrack = 0; q.digiTone = 0.6f; y = go (q, 69, 1); check (band_ (y, 440, 0.3, fs) > 0.05 && band_ (y, 660, 0.3, fs) > 0.01, "SID TONE 440 Hz + samplen (220 Hz) heiluttamat sivunauhat " + std::to_string (band_ (y, 660, 0.3, fs))); }
+        {   // spektrimuokkaus: sävel + naksut
+            std::vector<float> z = sine (440, 2, 0.3); for (int k = 1; k < 8; ++k) for (int i = 0; i < 40; ++i) z[(size_t) (k * 12000 + i)] += 0.8f * (i % 2 ? -1.0f : 1.0f);
+            auto L = z, R = z; tk::edit::spectralEdit (L, R, tk::edit::Spec::keepTone); auto P = z, Q = z; tk::edit::spectralEdit (P, Q, tk::edit::Spec::keepHits);
+            auto near = [&] (const std::vector<float>& x) { double m = 0; for (int k = 1; k < 8; ++k) for (int i = 0; i < 40; ++i) m = std::max (m, (double) std::abs (x[(size_t) (k * 12000 + i)])); return m; };
+            check (near (L) < 0.45 && band_ (L, 440, 0.6, fs) > 0.25 && near (P) > 0.55 && band_ (P, 440, 0.6, fs) < 0.05, "KEEP TONE: naksut " + std::to_string (near (z)) + " -> " + std::to_string (near (L)) + "; KEEP HITS: sävel " + std::to_string (band_ (P, 440, 0.6, fs)));
+            for (auto op : { tk::edit::Spec::gate, tk::edit::Spec::blur }) { L = z; R = z; tk::edit::spectralEdit (L, R, op); bool fin = true; for (auto v : L) fin &= std::isfinite (v); check (fin && L.size() == z.size() && pk (L) > 0.1 && pk (L) < 1.2, op == tk::edit::Spec::gate ? "SPECTRAL GATE" : "SPECTRAL BLUR"); }
+        }
     }
     std::printf ("%d virhettä\n", fails);
     return fails;

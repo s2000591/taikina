@@ -2,6 +2,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
 
 static int fails = 0;
 static void check (bool ok, const juce::String& what) { std::printf ("  %s   %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++fails; }
@@ -144,9 +145,10 @@ int main (int argc, char** argv)
         msg = q.resample (1.0, false); check (q.currentSample()->name == "violin-ish test R2", "toinen kierros: " + q.currentSample()->name);
         q.undo(); q.undo();
         check (q.currentSample()->length == n0 && juce::roundToInt (val ("mode")) == tk::emDigi && val ("cutoff") < 3100.0f, "UNDO x2 palauttaa samplen ja säädöt");
-        for (int op = TaikinaProcessor::edTrim; op <= TaikinaProcessor::edExtreme8; ++op)
+        for (int op = TaikinaProcessor::edTrim; op <= TaikinaProcessor::edBlur; ++op)
         {
             msg = q.edit ((TaikinaProcessor::EditOp) op);
+            if (op == TaikinaProcessor::edKeepHits) { check (q.currentSample() != nullptr, msg); q.undo(); continue; }   // sävelestä jää vain alku
             bool fin = q.currentSample() != nullptr; float pk = 0; for (auto v : q.currentSample()->ch[0]) { fin &= std::isfinite (v); pk = std::max (pk, std::abs (v)); }
             check (fin && pk > 0.05f && pk < 1.5f, msg); q.undo();
         }
@@ -177,6 +179,50 @@ int main (int argc, char** argv)
         { auto a = render (q, 0.12, 38); check (a.getMagnitude (0, 0, a.getNumSamples()) > 0.05f && q.playPos.load() > 0.2f, "SLICE + C64 DIGI soi, soittokohta " + juce::String (q.playPos.load(), 3)); }
         snap ("ui_c64.png");
         put ("mode", tk::emStretch); put ("sliceMode", 0); snap ("ui_stretch.png");
+        // --- v0.3.0: kuvio, WARP, sample B, presetit
+        put ("mode", 0); put ("sliceMode", tk::slHits); put ("seqOn", 1); q.seqSlice[3].store (tk::Engine::kRest); q.seqSlice[6].store (tk::Engine::kTie); q.seqRev[10].store (true);
+        { auto a = render (q, 0.4, 36); check (a.getMagnitude (0, 0, a.getNumSamples()) > 0.1f && q.seqShown.load() >= 2, "PATTERN soi, askel " + juce::String (q.seqShown.load())); }
+        snap ("ui_pattern.png");
+        { const auto msg = q.resample (2.0, false); check (q.currentSample()->length > 96000 && q.currentSample()->rootNote == 60.0f && q.apvts.getRawParameterValue ("seqOn")->load() < 0.5f, "kuvio: " + msg); q.undo(); check (q.apvts.getRawParameterValue ("seqOn")->load() > 0.5f, "UNDO palauttaa kuvion"); }
+        put ("sliceMode", 0); put ("mode", tk::emStretch); put ("warpOn", 1);
+        { tk::Warp w; w.n = 3; w.pos = { 0.25f, 0.5f, 0.75f }; w.spd = { 1.0f, 0.5f, 2.0f, 0.25f }; q.setWarp (w); }
+        snap ("ui_warp.png");
+        {   // hiiri: WARP-merkit ja kuvion piirto
+            std::unique_ptr<juce::AudioProcessorEditor> ed (q.createEditor()); tkui::WaveView* wv = nullptr; tkui::PatternView* pv = nullptr;
+            for (auto* c : ed->getChildren()) { if (auto* a = dynamic_cast<tkui::WaveView*> (c)) wv = a; if (auto* a = dynamic_cast<tkui::PatternView*> (c)) pv = a; }
+            auto ev = [] (juce::Component* c, juce::Point<float> at, juce::Point<float> down, bool moved) { const auto t = juce::Time::getCurrentTime(); return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, c, c, t, down, t, 1, moved); };
+            const float x0 = 8.0f, w0 = (float) wv->getWidth() - 16.0f; auto X = [&] (float f) { return x0 + w0 * f; };
+            wv->mouseDoubleClick (ev (wv, { X (0.9f), 80 }, { X (0.9f), 80 }, false)); auto w = q.warp();
+            check (w.n == 4 && std::abs (w.pos[3] - 0.9f) < 2e-3f && w.spd[4] == w.spd[3], "hiiri: tuplaklikkaus lisää WARP-merkin");
+            wv->mouseDoubleClick (ev (wv, { X (0.25f), 80 }, { X (0.25f), 80 }, false)); w = q.warp();
+            check (w.n == 3 && std::abs (w.pos[0] - 0.5f) < 1e-3f && w.spd[0] == 1.0f && w.spd[1] == 2.0f, "hiiri: tuplaklikkaus poistaa merkin");
+            wv->mouseDown (ev (wv, { X (0.5f), 80 }, { X (0.5f), 80 }, false)); wv->mouseDrag (ev (wv, { X (0.6f), 80 }, { X (0.5f), 80 }, true)); wv->mouseUp (ev (wv, { X (0.6f), 80 }, { X (0.5f), 80 }, true));
+            check (std::abs (q.warp().pos[0] - 0.6f) < 2e-3f, "hiiri: merkin veto");
+            wv->mouseDown (ev (wv, { X (0.3f), 100 }, { X (0.3f), 100 }, false)); wv->mouseDrag (ev (wv, { X (0.3f), 60 }, { X (0.3f), 100 }, true)); wv->mouseUp (ev (wv, { X (0.3f), 60 }, { X (0.3f), 100 }, true));
+            check (std::abs (q.warp().spd[0] - 2.0f) < 0.02f, "hiiri: välin veto 40 px ylös = " + juce::String (juce::roundToInt (q.warp().spd[0] * 100)) + " %");
+            put ("sliceMode", 1); const float pw = (float) pv->getWidth() - 12.0f; pv->mouseDown (ev (pv, { 6 + pw * 0.5f / 16, (float) pv->getHeight() - 8 }, { 0, 0 }, false)); pv->mouseDrag (ev (pv, { 6 + pw * 1.5f / 16, 22 }, { 0, 0 }, true));
+            check (q.seqSlice[0].load() == 0 && q.seqSlice[1].load() == q.sliceCount() - 1, "hiiri: kuvion piirto"); put ("sliceMode", 0);
+            tk::Warp z; z.n = 3; z.pos = { 0.25f, 0.5f, 0.75f }; z.spd = { 1.0f, 0.5f, 2.0f, 0.25f }; q.setWarp (z);
+        }
+        put ("start", 0.5f); { const auto msg = q.edit (TaikinaProcessor::edCrop); const auto w = q.warp(); check (w.n == 1 && std::abs (w.pos[0] - 0.5f) < 1e-3f && std::abs (w.spd[0] - 2.0f) < 1e-3f && std::abs (w.spd[1] - 0.25f) < 1e-3f, "WARP seuraa rajausta (" + msg + ")"); q.undo(); check (q.warp().n == 3, "UNDO palauttaa WARP-merkit"); }
+        check (q.swapAB().startsWith ("SWAP NEEDS"), "SWAP ilman B:tä kieltäytyy");
+        q.copyToB(); testSample (q); put ("mode", tk::emMorph); put ("warpOn", 0);
+        { auto a = render (q, 0.5, 57); check (a.getMagnitude (0, 0, a.getNumSamples()) > 0.05f, "MORPH soi B:n kanssa"); }
+        snap ("ui_morph.png");
+        const auto sw = q.swapAB(); check (q.currentSample()->name == "drum loop test" && q.currentSampleB()->name == "violin-ish test", sw);
+        {
+            juce::MemoryBlock mb; q.getStateInformation (mb); TaikinaProcessor r; r.setStateInformation (mb.getData(), (int) mb.getSize());
+            check (r.currentSampleB() && r.currentSampleB()->length == q.currentSampleB()->length && r.warp().n == 3 && r.seqSlice[3].load() == tk::Engine::kRest && r.seqSlice[6].load() == tk::Engine::kTie && r.seqRev[10].load() && ! r.seqRev[9].load(), "tila: sample B, WARP ja kuvio säilyvät (" + juce::String ((int) mb.getSize() / 1024) + " kt)");
+        }
+        for (int i = 0; i < (int) tk::presets().size(); ++i)
+        {
+            bool ids = true; for (auto& x : tk::presets()[(size_t) i].v) { const int d = tk::defIndex (x.first); ids &= d >= 0 && x.second >= tk::defs()[(size_t) std::max (0, d)].lo && x.second <= tk::defs()[(size_t) std::max (0, d)].hi; }
+            const auto msg = q.applyPreset (i); q.syncFx (false); auto a = render (q, 0.6, q.apvts.getRawParameterValue ("sliceMode")->load() > 0.5f ? 36 : 57);
+            bool fin = true; for (int c = 0; c < 2; ++c) for (int k = 0; k < a.getNumSamples(); ++k) fin &= std::isfinite (a.getSample (c, k));
+            const float pk = a.getMagnitude (0, 0, a.getNumSamples()); check (ids && fin && pk > 0.02f && pk < 1.5f, msg + " (" + juce::String (pk, 2) + ")");
+        }
+        q.applyPreset (0);
+        { q.loadSampleData (D, D, 1, 48000.0, "drum loop test"); put ("mode", tk::emGrain); put ("sliceMode", tk::slHits); put ("seqOn", 1); snap ("ui_grain.png"); put ("seqOn", 0); }
         q.setTheme (4); put ("mode", tk::emCyclic); put ("sliceMode", tk::slGrid); snap ("ui_cyclic.png"); q.setTheme (0);
     }
     std::printf ("%d virhettä\n", fails);

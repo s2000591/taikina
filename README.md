@@ -6,6 +6,31 @@ rakenna vokaalista urkuja. Ei ole tarkoitettu isojen monisamplepakettien soittam
 Signaalitie: **SAMPLE → MOOTTORI → SUODIN → VCA → efektit**. Johdotus on kiinteä, mutta jokaisen osan tyypin
 voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
+## Uutta (v0.3.0)
+
+- **MORPH** (MODE): sulautuu **sample B**:hen (LOAD B tai EDIT > USE THIS SAMPLE AS B). BLEND, MULTIPLY (yhteiset taajuudet)
+  ja VOCODE (B soi A:n puheella). B virittyy A:n säveleen.
+- **FEEDBACK** ja **FB PITCH** (GRAIN): pilvi syö omaa ulostuloaan ja kasvaa yli noin 60 %:ssa; +12 = nouseva shimmer.
+- **WARP**: aaltomuotoon merkit (tuplaklikkaus), joiden välit kulkevat eri nopeuksilla (veto ylös / alas).
+- **FIT**: S - E kestää valitut iskut tai tahdit isännän tempossa.
+- **PATTERN** (SLICE): yksi kosketin soittaa piirrettyä kuviota paloista isännän tahdissa: tauot, sidokset, takaperin.
+- **KEEP FORMANT** (STRETCH POLY): soinnut ja kuorot säilyttävät värinsä sävelen muuttuessa.
+- **C64 DIGI**: 1-bittinen DELTA-piiri ja **SID TONE**, jota digi heiluttaa samalla voimakkuusrekisterillä.
+- **EDIT**: KEEP TONE, KEEP HITS, SPECTRAL GATE ja SPECTRAL BLUR. **PRESETS**: 17 lähtökohtaa ja INIT.
+- RESAMPLE äänittää myös PATTERNin. Matriisin uudet kohteet MORPH ja FEEDBACK.
+
+**Korjattu** (jokaiselle on nyt oma testi `engine_test`issä)
+- REVERSE ja negatiivinen SPEED olivat mykkiä STRETCHissä, GRAINissa ja CYCLICissa.
+- Loopin eteen jäävä alku ei kuulunut venytysmoottoreissa.
+- Suodin oli VCA:n jälkeen: resonanssi soi läpi verhon ja katkesi naksahtaen. Nyt SUODIN -> VCA kuten dokumentoitu.
+- Mono- ja vähä-ääninen soitto jätti nopeilla nuoteilla ylimääräisiä ääniä soimaan.
+- STRETCH MELODIC pyöristi perusjaksot näytteisiin: ylös viritettynä rahinaa (-21 dB, nyt -57 dB) ja epävireisyyttä.
+- Loopin XFADE: aukko, kun LOOP START oli lähellä nollaa, ja +3 dB:n pullistuma samanvaiheisessa saumassa.
+- Iskujen alusta katosi 2 ms:n häivytys (terävän iskun huippu 0,33 -> 0,86).
+- GRAIN hiljeni ja aukeili, kun DENSITY x SIZE ylitti 48 raetta.
+- SLICE-palat vuotivat seuraavaan palaan; CYCLIC naksahti lopussa.
+- SUSTAIN 0 -äänet vapautuvat; samplen vaihto häivyttää vanhat äänet; ikkunan sulkeminen tiedostovalitsimen aikana ei kaada.
+
 ## Uutta (v0.2.0)
 
 - **C64 DIGI** (MODE): sample soi kuin C64-pelin `$D418`-digit: 4 bittiä (1-8), RATE 1-22 kHz, CHIP 6581 / 8580 / PWM /
@@ -71,4 +96,4 @@ Windows-julkaisu tehdään GitHub Actionsilla (nosta versio CMakeLists.txt:ssä)
     cmake -B build-test -DTK_BUILD_TESTS=ON && cmake --build build-test && build-test/engine_test
 
 Testit ja kuvakaappaukset JUCEn kanssa: `-DTK_BUILD_SHOT=ON`, sitten `UiShot .` (tekee ui.png, ui_neon.png, ui_resynth.png,
-ui_mod.png, ui_env1.png, ui_fx.png, ui_c64.png, ui_stretch.png ja ui_cyclic.png).
+ui_mod.png, ui_env1.png, ui_fx.png, ui_c64.png, ui_stretch.png, ui_pattern.png, ui_warp.png, ui_morph.png, ui_grain.png ja ui_cyclic.png).

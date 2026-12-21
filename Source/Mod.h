@@ -26,7 +26,7 @@ enum ModSrc { msOff = 0, msEnv1, msEnv2, msEnv3, msLfo1, msLfo2, msLfo3, msVel, 
 enum ModDst { mdOff = 0, mdPitch, mdScan, mdSpeed, mdFormant, mdStart, mdCutoff, mdReso, mdDrive, mdChar, mdAmp, mdPan,
               mdGrSize, mdGrDensity, mdGrSpray, mdGrPitchRnd, mdBlur, mdShimmer, mdPartials, mdStretch,
               mdFx1A, mdFx1Mix, mdFx2A, mdFx2Mix, mdFx3A, mdFx3Mix, mdFx4A, mdFx4Mix,
-              mdDigiRate, mdDigiBits, mdCycle, mdCount };   // FX-kohteet: vain globaalit lähteet. Uudet kohteet aina loppuun (tallennetut projektit)
+              mdDigiRate, mdDigiBits, mdCycle, mdMorph, mdFeedback, mdCount };   // FX-kohteet: vain globaalit lähteet. Uudet kohteet aina loppuun (tallennetut projektit)
 constexpr int kEnvs = 3, kLfos = 3, kRows = 8, kMacros = 4, kSteps = kfx::Askeleet::kMax;
 
 struct EnvP { int type = etAdsr; Adsr adsr; float x1 = 0.5f, x2 = 0.0f; bool loop = false; };
@@ -125,7 +125,7 @@ struct EnvGen
     // ääni voi loppua (vain ENV 1:lle merkityksellinen)
     bool done() const
     {
-        if (type == etAdsr) return adsr.st == Env::Idle;
+        if (type == etAdsr) return adsr.st == Env::Idle || (adsr.st == Env::Sustain && adsr.sus < 1e-5);   // SUSTAIN 0: ääni vapautuu heti, kun decay on ohi
         if (gate.st == Env::Idle) return true;
         if (loop || t < 64) return false;
         if (type == etBounce) return ! bounce.active();

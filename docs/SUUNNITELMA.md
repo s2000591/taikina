@@ -38,12 +38,11 @@ Tehty: C64 DIGI, CYCLIC, STRETCH POLY + KEEP HITS, SLICE, EDIT / RESAMPLE / UNDO
 **C64 DIGIn lisenssi:** Sid-pluginin reSIDfp on GPL:ää. Taikina käyttää omaa mallia (`Source/C64Digi.h`), joten Taikina voi
 jäädä suljetuksi. Älä kopioi tänne koodia Sid-reposta. Tiedostossa ei ole riippuvuuksia: sen voi siirtää kirjastoon.
 
-## Ideoita seuraavaksi (Clauden ehdotuksia, käyttäjä ei ole vielä valinnut)
-1. **FEEDBACK-rakeet:** GRAINin ulostulo takaisin omaan lukupuskuriin (sävelsiirto kierroksella): pilvi, joka kasvaa itsestään.
-2. **MORPH kahden samplen välillä:** toinen sample B, spektrit sulautuvat (haukku -> pad), kohteena matriisissa.
-3. **Venytysmerkit:** aaltomuotoon vedettävät merkit, joiden välit venyvät eri tavalla (piirrettävä aika).
-4. **SLICE-kuvio:** STEP SEQ valitsee palan ja sen suunnan, yhdestä koskettimesta soi uusi rytmi (host-tahdissa).
-5. **Spektrin muokkaus:** kohinan ja sävelen erotus (vain henkäys / vain sävel), spektrin sumennus ja portti.
-6. **C64-lisät:** kolmen SID-äänen "vuoto" digin alle, 1-bittinen delta-toisto, valmiit pelisoundi-presetit.
-7. **Formantit sointuihin:** FORMANT toimii nyt vain MELODICissa.
-8. **HOST SYNC:** samplen pituus tahteina, SPEED lasketaan temposta.
+## v0.3.0 (21.12.2026): kaikki kahdeksan ideaa toteutettu
+FEEDBACK-rakeet, MORPH, WARP, SLICE PATTERN, spektrimuokkaus, C64-lisät (DELTA, SID TONE, presetit), KEEP FORMANT ja FIT.
+Samalla moottori käytiin läpi; korjaukset ovat READMEssä. Rajoituksia: FIT olettaa 4/4-tahdin; FREEZE ja MORPH ovat monoja ja
+niissä on 2048 näytteen viive; KEEP HITSin ajoitus ei ole tarkka, jos WARP-merkki osuu iskujen väliin.
+
+## Ideoita seuraavaksi (Clauden ehdotuksia, käyttäjä ei ole valinnut)
+1. FREEZE ja MORPH stereoksi. 2. MORPHille transientit erikseen (terävät iskut). 3. Kuviolle askelkohtainen sävel ja
+todennäköisyys. 4. Omat presetit levylle. 5. LFO-tyypeiksi Logiikkakohina ja Trancegaten kuviot.

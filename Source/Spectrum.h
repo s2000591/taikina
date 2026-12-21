@@ -26,7 +26,15 @@ namespace tk
 {
 constexpr int kSpecN = 2048, kSpecHop = 512, kSpecBins = kSpecN / 2 + 1, kPeaks = 64;
 
-// radix-2 FFT paikallaan (n = 2^k); inverse ilman 1/n-skaalausta
+// radix-2 FFT paikallaan (n = 2^k, enintään 32768); inverse ilman 1/n-skaalausta. Kertoimet taulukosta: nopeampi ja
+// tarkempi kuin juoksevasti kertomalla. Taulukko luodaan ennen äänisäiettä (Engine::prepare).
+struct FftTable
+{
+    static constexpr int N = 32768;
+    std::vector<std::complex<float>> w;
+    FftTable() : w ((size_t) N / 2) { for (int i = 0; i < N / 2; ++i) { const double a = -2.0 * 3.14159265358979323846 * i / N; w[(size_t) i] = { (float) std::cos (a), (float) std::sin (a) }; } }
+    static const FftTable& get() { static const FftTable t; return t; }
+};
 inline void fft (std::complex<float>* a, int n, bool inverse)
 {
     for (int i = 1, j = 0; i < n; ++i)
@@ -36,20 +44,20 @@ inline void fft (std::complex<float>* a, int n, bool inverse)
         j ^= bit;
         if (i < j) std::swap (a[i], a[j]);
     }
+    const auto* W = FftTable::get().w.data();
+    const float sg = inverse ? -1.0f : 1.0f;
     for (int len = 2; len <= n; len <<= 1)
     {
-        const double ang = 2.0 * 3.14159265358979323846 / len * (inverse ? 1.0 : -1.0);
-        const std::complex<float> wl ((float) std::cos (ang), (float) std::sin (ang));
+        const int st = FftTable::N / len, h = len / 2;
         for (int i = 0; i < n; i += len)
-        {
-            std::complex<float> w (1.0f, 0.0f);
-            for (int k = 0; k < len / 2; ++k)
+            for (int k = 0; k < h; ++k)
             {
-                const auto u = a[i + k], v = a[i + k + len / 2] * w;
-                a[i + k] = u + v; a[i + k + len / 2] = u - v;
-                w *= wl;
+                const float wr = W[k * st].real(), wi = sg * W[k * st].imag();
+                const float br = a[i + k + h].real(), bi = a[i + k + h].imag();
+                const float vr = br * wr - bi * wi, vi = br * wi + bi * wr;
+                const float ur = a[i + k].real(), ui = a[i + k].imag();
+                a[i + k] = { ur + vr, ui + vi }; a[i + k + h] = { ur - vr, ui - vi };
             }
-        }
     }
 }
 
@@ -115,6 +123,19 @@ inline float fastSin (double ph)   // ph 0..1
     return t.v[i] + (t.v[i + 1] - t.v[i]) * f;
 }
 
+// spektrin verho: liukuva keskiarvo ±half binin yli (formantit ilman yksittäisiä osasäveliä)
+inline void smoothSpectrum (const float* in, float* out, int half)
+{
+    double sum = 0; int n = 0;
+    for (int b = 0; b < half && b < kSpecBins; ++b) { sum += in[b]; ++n; }
+    for (int b = 0; b < kSpecBins; ++b)
+    {
+        if (b + half < kSpecBins) { sum += in[b + half]; ++n; }
+        if (b - half - 1 >= 0) { sum -= in[b - half - 1]; --n; }
+        out[b] = (float) std::max (0.0, sum / std::max (1, n));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // FREEZE-äänen tila
 struct FreezeState
@@ -126,27 +147,28 @@ struct FreezeState
     uint32_t rng = 1;
     void reset (uint32_t seed) { out.fill (0.0f); cur.fill (0.0f); outPos = kSpecHop; first = true; rng = seed | 1u; for (auto& p : phase) p = 0.0f; for (auto& p : peakPh) p = 0.0f; }
     float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (rng >> 8) * (1.0f / 16777216.0f); }
-    // uusi hyppy: kehys (liukuva indeksi), sävelsuhde (ulostulon taajuus / lähteen), blur 0..1, shimmer 0..1
-    void hop (const Spectral& sp, double frameF, double ratio, double fs, double blur, double shimmer)
+    // Kehyksen voimakkuudet ulostulon bineissä: frameF = liukuva kehys, ratio = sävelsuhde (ulostulo / lähde)
+    static void spectrumAt (const Spectral& sp, double frameF, double ratio, double fs, float* o)
     {
         const int f0 = (int) std::floor (frameF); const float t = (float) (frameF - f0);
         const float* A = sp.frame (f0); const float* B = sp.frame (f0 + 1);
-        const double binHzSrc = sp.rate / kSpecN, binHzOut = fs / kSpecN;
-        const float k = first ? 1.0f : (float) (1.0 - std::clamp (blur, 0.0, 0.999));
-        first = false;
+        const double step = fs / sp.rate / ratio;   // ulostulon bini -> lähteen bini
         for (int b = 0; b < kSpecBins; ++b)
         {
-            // ulostulon bin b = taajuus b * binHzOut; lähteessä taajuus / ratio
-            const double srcBin = b * binHzOut / ratio / binHzSrc;
-            float m = 0.0f;
-            if (srcBin < kSpecBins - 1)
-            {
-                const int i = (int) srcBin; const float u = (float) (srcBin - i);
-                const float a = A[i] + (A[i + 1] - A[i]) * u, c = B[i] + (B[i + 1] - B[i]) * u;
-                m = a + (c - a) * t;
-            }
-            cur[(size_t) b] += (m - cur[(size_t) b]) * k;
+            const double x = b * step;
+            o[b] = 0.0f;
+            if (x >= kSpecBins - 1) continue;
+            const int i = (int) x; const float u = (float) (x - i);
+            const float a = A[i] + (A[i + 1] - A[i]) * u, c = B[i] + (B[i + 1] - B[i]) * u;
+            o[b] = a + (c - a) * t;
         }
+    }
+    // uusi hyppy: tavoitespektri (kSpecBins), blur 0..1, shimmer 0..1
+    void hop (const float* target, double blur, double shimmer)
+    {
+        const float k = first ? 1.0f : (float) (1.0 - std::clamp (blur, 0.0, 0.999));
+        first = false;
+        for (int b = 0; b < kSpecBins; ++b) cur[(size_t) b] += (target[b] - cur[(size_t) b]) * k;
         // Vaiheet: huippulukittu (identity phase locking). Jokainen huippu etenee oman, binien väliin tarkennetun
         // taajuutensa mukaan (parabolinen tarkennus), ja sen vaikutusalueen binit (laaksosta laaksoon) seuraavat
         // huippua vaihe-erolla pi per bin (Hann-ikkunan sivubinit). Näin sävel on oikea eikä binien keskitaajuus.
