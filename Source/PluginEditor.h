@@ -160,7 +160,8 @@ private:
     std::vector<std::unique_ptr<tkui::Row>> rows;
     struct Section { juce::String name; juce::Rectangle<int> r; int area; int page; };
     std::vector<Section> sections;
-    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" }, editBtn { "EDIT" }, undoBtn { "UNDO" }, presetBtn { "PRESETS" }, bBtn { "LOAD B" };
+    juce::TextButton loadBtn { "LOAD" }, loopBtn { "AUTO LOOP" }, themeBtn { "THEME" }, mainBtn { "MAIN" }, modBtn { "MOD" }, fxBtn { "FX" }, editBtn { "EDIT" }, undoBtn { "UNDO" }, presetBtn { "PRESETS" }, bBtn { "LOAD B" }, recBtn { "REC" };
+    int seenJob = 0, shownRec = -1, shownFilt = -1;
     std::unique_ptr<tkui::PatternView> pattern; int shownStep = -2, shownWarp = -1;
     void showPresetMenu();
     void chooseFileB();

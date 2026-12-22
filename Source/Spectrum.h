@@ -1,7 +1,7 @@
 #pragma once
 // Taikina: FREEZE- ja RESYNTH-moottorien analyysi ja synteesi (ei JUCEa, C++17).
 //
-// Analyysi (latausvaiheessa, enintään 60 s): STFT N = 2048, hyppy 512, Hann. Jokaisesta kehyksestä talteen
+// Analyysi (latausvaiheessa, koko sample; yli 60 s:n samplessa kehyksiä harvemmin): STFT N = 2048, hyppy 512, Hann. Jokaisesta kehyksestä talteen
 //   - voimakkuusspektri (mono, 1025 bin) FREEZEä varten
 //   - 64 voimakkainta huippua (taajuus parabolisella tarkennuksella, voimakkuus) RESYNTHiä varten
 //
@@ -63,20 +63,25 @@ inline void fft (std::complex<float>* a, int n, bool inverse)
 
 struct Spectral
 {
-    int frames = 0;
+    int frames = 0, hop = kSpecHop;    // hop: kehysten väli lähteen näytteinä (yli 60 s:n samplessa kSpecHopin monikerta, muisti pysyy samana)
     double rate = 48000.0;
+    std::vector<uint8_t> bal;          // stereo: vasemman kanavan osuus tehosta 0..255 (frames * kSpecBins); tyhjä = mono
     std::vector<float> mag;            // frames * kSpecBins
     std::vector<float> pkHz, pkAmp;    // frames * kPeaks (voimakkuusjärjestyksessä, puuttuvat = 0)
+    const uint8_t* balance (int f) const { return bal.empty() ? nullptr : bal.data() + (size_t) std::clamp (f, 0, frames - 1) * kSpecBins; }
     const float* frame (int f) const { return mag.data() + (size_t) std::clamp (f, 0, frames - 1) * kSpecBins; }
 };
 
-inline std::shared_ptr<Spectral> analyzeSpectrum (const std::vector<float>& L, const std::vector<float>& R, int n, double rate)
+inline std::shared_ptr<Spectral> analyzeSpectrum (const std::vector<float>& L, const std::vector<float>& R, int n, double rate, bool stereo = false)
 {
     auto sp = std::make_shared<Spectral>();
     sp->rate = rate;
-    const int len = std::min (n, (int) (60.0 * rate));
+    const int len = n;
     if (len < kSpecN / 4) return sp;
-    sp->frames = len / kSpecHop + 1;
+    sp->hop = kSpecHop * std::max (1, (int) std::ceil (len / (60.0 * rate)));
+    const int H = sp->hop;
+    sp->frames = len / H + 1;
+    if (stereo) sp->bal.assign ((size_t) sp->frames * kSpecBins, 128);
     sp->mag.assign ((size_t) sp->frames * kSpecBins, 0.0f);
     sp->pkHz.assign ((size_t) sp->frames * kPeaks, 0.0f); sp->pkAmp.assign ((size_t) sp->frames * kPeaks, 0.0f);
     std::vector<std::complex<float>> buf (kSpecN);
@@ -86,16 +91,28 @@ inline std::shared_ptr<Spectral> analyzeSpectrum (const std::vector<float>& L, c
     std::vector<std::pair<float, int>> cand;
     for (int f = 0; f < sp->frames; ++f)
     {
-        const int c = f * kSpecHop;   // kehyksen keskikohta
+        const int c = f * H;   // kehyksen keskikohta
         for (int i = 0; i < kSpecN; ++i)
         {
             const int j = c - kSpecN / 2 + i;
-            const float x = (j >= 0 && j < len) ? 0.5f * (L[(size_t) j] + R[(size_t) j]) : 0.0f;
-            buf[(size_t) i] = { x * win[(size_t) i], 0.0f };
+            const bool in = j >= 0 && j < len;
+            if (stereo) buf[(size_t) i] = in ? std::complex<float> (L[(size_t) j] * win[(size_t) i], R[(size_t) j] * win[(size_t) i]) : std::complex<float>();
+            else buf[(size_t) i] = { in ? 0.5f * (L[(size_t) j] + R[(size_t) j]) * win[(size_t) i] : 0.0f, 0.0f };
         }
         fft (buf.data(), kSpecN, false);
         float* m = sp->mag.data() + (size_t) f * kSpecBins;
-        for (int k = 0; k < kSpecBins; ++k) m[k] = std::abs (buf[(size_t) k]) * norm;
+        if (! stereo) for (int k = 0; k < kSpecBins; ++k) m[k] = std::abs (buf[(size_t) k]) * norm;
+        else   // L + jR yhdellä muunnoksella: kanavien spektrit peilibinien avulla. Voimakkuus = kanavien RMS, bal = vasemman osuus.
+        {
+            uint8_t* bl = sp->bal.data() + (size_t) f * kSpecBins;
+            for (int k = 0; k < kSpecBins; ++k)
+            {
+                const auto a = buf[(size_t) k], c = std::conj (buf[(size_t) ((kSpecN - k) % kSpecN)]);
+                const float pl = 0.25f * std::norm (a + c), pr = 0.25f * std::norm (a - c);
+                m[k] = std::sqrt (0.5f * (pl + pr)) * norm;
+                bl[k] = (uint8_t) std::lround (255.0f * pl / (pl + pr + 1e-20f));
+            }
+        }
         // huiput: paikalliset maksimit, parabolinen tarkennus (log-voimakkuus)
         cand.clear();
         for (int k = 2; k < kSpecBins - 2; ++k)
@@ -142,10 +159,10 @@ struct FreezeState
 {
     std::array<std::complex<float>, kSpecN> buf {};
     std::array<float, kSpecBins> cur {}, phase {}, peakPh {};
-    std::array<float, kSpecN + kSpecHop> out {};   // limitys-summa
+    std::array<float, kSpecN + kSpecHop> out {}, outR {};   // limitys-summa
     int outPos = kSpecHop; bool first = true;
     uint32_t rng = 1;
-    void reset (uint32_t seed) { out.fill (0.0f); cur.fill (0.0f); outPos = kSpecHop; first = true; rng = seed | 1u; for (auto& p : phase) p = 0.0f; for (auto& p : peakPh) p = 0.0f; }
+    void reset (uint32_t seed) { out.fill (0.0f); outR.fill (0.0f); cur.fill (0.0f); outPos = kSpecHop; first = true; rng = seed | 1u; for (auto& p : phase) p = 0.0f; for (auto& p : peakPh) p = 0.0f; }
     float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (rng >> 8) * (1.0f / 16777216.0f); }
     // Kehyksen voimakkuudet ulostulon bineissä: frameF = liukuva kehys, ratio = sävelsuhde (ulostulo / lähde)
     static void spectrumAt (const Spectral& sp, double frameF, double ratio, double fs, float* o)
@@ -163,8 +180,17 @@ struct FreezeState
             o[b] = a + (c - a) * t;
         }
     }
-    // uusi hyppy: tavoitespektri (kSpecBins), blur 0..1, shimmer 0..1
-    void hop (const float* target, double blur, double shimmer)
+    // stereokuva kohdassa frameF: vasemman osuus tehosta 0..1 ulostulon bineissä (false = mono-sample)
+    static bool balanceAt (const Spectral& sp, double frameF, double ratio, double fs, float* o)
+    {
+        const uint8_t* B = sp.balance ((int) std::lround (frameF));
+        if (B == nullptr) return false;
+        const double step = fs / sp.rate / ratio;
+        for (int b = 0; b < kSpecBins; ++b) { const int i = (int) (b * step + 0.5); o[b] = i < kSpecBins ? B[i] * (1.0f / 255.0f) : 0.5f; }
+        return true;
+    }
+    // uusi hyppy: tavoitespektri (kSpecBins), blur 0..1, shimmer 0..1, bal = vasemman osuus (nullptr = mono)
+    void hop (const float* target, double blur, double shimmer, const float* bal = nullptr)
     {
         const float k = first ? 1.0f : (float) (1.0 - std::clamp (blur, 0.0, 0.999));
         first = false;
@@ -194,22 +220,31 @@ struct FreezeState
         }
         // huippujen vaiheet talteen bin-kohtaisesti (huippu voi siirtyä naapuribiniin seuraavassa hypyssä)
         for (int j = 0; j < kSpecBins; ++j) peakPh[(size_t) j] = phase[(size_t) j];
-        for (int b = 0; b < kSpecBins; ++b) buf[(size_t) b] = std::polar (cur[(size_t) b], phase[(size_t) b]);
-        for (int b = kSpecBins; b < kSpecN; ++b) buf[(size_t) b] = std::conj (buf[(size_t) (kSpecN - b)]);
+        // Vasen kanava reaaliosaan ja oikea imaginaariosaan: yksi käänteismuunnos tuottaa molemmat. Kanavilla on samat
+        // vaiheet (mono-yhteensopiva), vain voimakkuudet eroavat.
+        for (int b = 0; b < kSpecBins; ++b)
+        {
+            const bool edge = b == 0 || b == kSpecN / 2;
+            const auto x = edge ? std::complex<float> (cur[(size_t) b] * std::cos (phase[(size_t) b]), 0.0f) : std::polar (cur[(size_t) b], phase[(size_t) b]);
+            const float sh = bal != nullptr ? std::clamp (bal[b], 0.0f, 1.0f) : 0.5f;
+            const std::complex<float> pan (std::sqrt (2.0f * sh), std::sqrt (2.0f * (1.0f - sh)));
+            buf[(size_t) b] = x * pan;
+            if (! edge) buf[(size_t) (kSpecN - b)] = std::conj (x) * pan;
+        }
         fft (buf.data(), kSpecN, true);
         // siirretään ulostuloa hypyn verran, lisätään uusi ikkunoitu kehys (Hann, 75 %: summa 1,5 x Hann^... skaalaus alla)
-        std::copy (out.begin() + kSpecHop, out.end(), out.begin());
-        std::fill (out.end() - kSpecHop, out.end(), 0.0f);
+        std::copy (out.begin() + kSpecHop, out.end(), out.begin()); std::copy (outR.begin() + kSpecHop, outR.end(), outR.begin());
+        std::fill (out.end() - kSpecHop, out.end(), 0.0f); std::fill (outR.end() - kSpecHop, outR.end(), 0.0f);
         const float g = 0.185f;   // taso kuten alkuperäinen (mitattu testissä huippulukituilla vaiheilla; Hann 75 %: summa 2)
         for (int i = 0; i < kSpecN; ++i)
         {
             const float w = 0.5f - 0.5f * std::cos (6.2831853f * i / kSpecN);
-            out[(size_t) i] += buf[(size_t) i].real() * w * g;
+            out[(size_t) i] += buf[(size_t) i].real() * w * g; outR[(size_t) i] += buf[(size_t) i].imag() * w * g;
         }
         outPos = 0;
     }
     bool needHop() const { return outPos >= kSpecHop; }
-    float next() { return out[(size_t) outPos++]; }
+    void next (double& l, double& r) { l = out[(size_t) outPos]; r = outR[(size_t) outPos]; ++outPos; }
 };
 
 // RESYNTH-äänen tila: oskillaattorit

@@ -223,6 +223,59 @@ int main (int argc, char** argv)
         }
         q.applyPreset (0);
         { q.loadSampleData (D, D, 1, 48000.0, "drum loop test"); put ("mode", tk::emGrain); put ("sliceMode", tk::slHits); put ("seqOn", 1); snap ("ui_grain.png"); put ("seqOn", 0); }
+        // --- v0.4.0
+        {
+            TaikinaProcessor w; w.prepareToPlay (48000.0, 512); w.loadSampleData (D, D, 1, 48000.0, "drum loop test");
+            auto wv = [&] (const char* id) { return w.apvts.getRawParameterValue (id)->load(); };
+            auto wp = [&] (const char* id, float v) { auto* a2 = w.apvts.getParameter (id); a2->setValueNotifyingHost (a2->convertTo0to1 (v)); };
+            auto pump = [&] { juce::Thread::sleep (60); w.pollNow(); w.pollNow(); };
+            check (wv ("filterOn") < 0.5f, "uusi instanssi: FILTER OFF");
+            pump(); wp ("cutoff", 2000.0f); pump();
+            check (wv ("filterOn") > 0.5f, "suotimen säätöön koskeminen kytkee FILTERin päälle");
+            w.applyPreset (0); pump(); check (wv ("filterOn") < 0.5f, "INIT: FILTER OFF pysyy");
+            w.mutate (0.25f); pump(); check (wv ("filterOn") < 0.5f && w.canUndo(), "MUTATE ei kytke suodinta"); w.undo();
+            {   // vanha projekti (ei filterOn-arvoa): suodin pysyy päällä kuten ennen
+                juce::MemoryBlock mb; w.getStateInformation (mb);
+                auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+                for (auto* c = xml->getFirstChildElement(); c != nullptr; c = c->getNextElement()) if (c->getStringAttribute ("id") == "filterOn") { xml->removeChildElement (c, true); break; }
+                juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary (*xml, old);
+                TaikinaProcessor o; o.setStateInformation (old.getData(), (int) old.getSize());
+                TaikinaProcessor n2; n2.setStateInformation (mb.getData(), (int) mb.getSize());
+                check (o.apvts.getRawParameterValue ("filterOn")->load() > 0.5f && n2.apvts.getRawParameterValue ("filterOn")->load() < 0.5f, "vanha projekti: FILTER ON, uusi: tallennettu arvo");
+            }
+            // taustatyö: paluu heti, tulos ajastimesta
+            const int n0 = w.currentSample()->length; const int jv = w.jobVersion.load();
+            const auto t0 = juce::Time::getMillisecondCounterHiRes(); const auto m1 = w.edit (TaikinaProcessor::edExtreme8, true); const double took = juce::Time::getMillisecondCounterHiRes() - t0;
+            check (m1.startsWith ("WORKING") && w.busy() && w.edit (TaikinaProcessor::edReverse, true).startsWith ("BUSY") && w.currentSample()->length == n0, "EXTREME x8 taustalla: paluu " + juce::String (took, 1) + " ms, " + m1);
+            for (int i = 0; i < 60 && w.busy(); ++i) pump();
+            check (! w.busy() && w.jobVersion.load() == jv + 1 && w.currentSample()->length == n0 * 8 && w.jobMsg.startsWith ("EXTREME") && w.canUndo(), "valmis: " + w.jobMsg);
+            w.undo(); check (w.currentSample()->length == n0, "UNDO taustatyön jälkeen");
+            const auto m2 = w.resample (1.0, false, true); for (int i = 0; i < 60 && w.busy(); ++i) pump();
+            check (m2.startsWith ("WORKING") && w.jobMsg.startsWith ("RESAMPLED"), "RESAMPLE taustalla: " + w.jobMsg); w.undo();
+            { TaikinaProcessor z; z.prepareToPlay (48000.0, 512); z.loadSampleData (D, D, 1, 48000.0, "x"); z.edit (TaikinaProcessor::edExtreme16, true); }   // tuhotaan kesken työn: ei saa jäädä jumiin
+            check (true, "prosessorin tuhoaminen kesken taustatyön");
+            // EXPORT SLICES
+            const auto ex = w.exportSlices(); const juce::File dir (ex.fromFirstOccurrenceOf ("): ", false, false));
+            const auto wavs = dir.findChildFiles (juce::File::findFiles, false, "*.wav"); const auto mids = dir.findChildFiles (juce::File::findFiles, false, "*.mid");
+            int notes = 0; double firstGap = 0;
+            if (mids.size() == 1) { juce::FileInputStream is (mids[0]); juce::MidiFile mf; if (mf.readFrom (is) && mf.getNumTracks() > 0) { double prev = -1; for (auto* e2 : *mf.getTrack (0)) if (e2->message.isNoteOn()) { if (notes == 1) firstGap = (e2->message.getTimeStamp() - prev) / mf.getTimeFormat(); prev = e2->message.getTimeStamp(); ++notes; } } }
+            check (wavs.size() == w.sliceCount() + (w.sliceCount() == 0 ? 8 : 0) && wavs.size() == 8 && notes == 8 && std::abs (firstGap - 0.5) < 0.01, ex + " (" + juce::String (wavs.size()) + " wav, " + juce::String (notes) + " nuottia, 1. väli " + juce::String (firstGap, 3) + " iskua)");
+            dir.deleteRecursively();
+            // äänitys sisääntulosta
+            check (w.toggleRecord().startsWith ("REC ARMED") && w.recState.load() == 1, "REC virittyy");
+            juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer mid;
+            for (int blk = 0; blk < 120; ++blk)
+            {
+                for (int i = 0; i < 512; ++i) { const int t = blk * 512 + i; const float v = blk < 20 ? 0.0f : 0.5f * std::sin (0.05f * (float) t); buf.setSample (0, i, v); buf.setSample (1, i, 0.5f * v); }
+                w.processBlock (buf, mid);
+            }
+            check (w.recState.load() == 2 && std::abs (w.recSeconds() - 100 * 512 / 48000.0) < 0.02 && buf.getMagnitude (0, 0, 512) == 0.0f, "REC alkaa signaalista: " + juce::String (w.recSeconds(), 2) + " s, sisääntulo ei vuoda ulos");
+            w.toggleRecord(); pump();
+            check (w.recState.load() == 0 && w.currentSample()->name == "rec 001" && w.currentSample()->channels == 2 && std::abs (w.currentSample()->length - 100 * 512) < 2 && w.jobMsg.startsWith ("RECORDED"), "STOP: " + w.jobMsg);
+            { juce::MemoryBlock mb; w.getStateInformation (mb); TaikinaProcessor r2; r2.setStateInformation (mb.getData(), (int) mb.getSize()); check (r2.currentSample() && r2.currentSample()->name == "rec 001", "äänitys tallentuu projektiin"); }
+            w.undo(); check (w.currentSample()->name == "drum loop test", "UNDO palauttaa samplen äänityksen jälkeen");
+        }
+        put ("filterOn", 1); put ("cutoff", 900.0f); put ("mode", tk::emGrain); put ("grFb", 0.8f); put ("grFbFilt", 1); snap ("ui_filter.png"); put ("grFb", 0); put ("grFbFilt", 0); put ("filterOn", 0);
         q.setTheme (4); put ("mode", tk::emCyclic); put ("sliceMode", tk::slGrid); snap ("ui_cyclic.png"); q.setTheme (0);
     }
     std::printf ("%d virhettä\n", fails);

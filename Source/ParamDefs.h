@@ -255,7 +255,11 @@ inline const std::vector<Def>& defs()
           "GRAIN: pilvi syö omaa ulostuloaan. Yli noin 60 % se kasvaa itsestään ja jää soimaan, kunnes kosketin päästetään (pehmeä katto pitää tason kurissa). Matriisin kohde FEEDBACK." },
         { "grFbPitch", "ENGINE", "FB PITCH", -24, 24, 0, 0, fmSt, nullptr, [] (Params& p, float v) { p.grFbPitch = toI (v); },
           "GRAIN: sävelen siirto joka kierroksella. +12 = shimmer, joka kiipeää ylös, -12 = vajoaa, +7 = kvinttipino." },
+        { "grFbFilt", "ENGINE", "FB FILTER", 0, 1, 0, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.fbFilter = v > 0.5f; },
+          "GRAIN: takaisinkytkennän kierros kulkee suotimen läpi (FILTER ON). Alipäästöllä pilvi tummuu joka kierroksella, resonanssilla se jää soimaan suotimen taajuudella." },
         // --- FILTER
+        { "filterOn", "FILTER", "FILTER", 0, 1, 0, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.filterOn = v > 0.5f; },
+          "OFF = ääni kulkee läpi sellaisenaan eikä suodinta lasketa: suodin on sampler-moottoria paljon raskaampi (16 äänellä moninkertainen kuorma). Kytkeytyy itsestään päälle, kun kosket johonkin suotimen säätöön." },
         { "ftype", "FILTER", "TYPE", 0, kh::Suodin::tCount - 1, 1, 0, fmChoice, &filterNames(), [] (Params& p, float v) { p.filterType = toI (v); },
           "Suodintyyppi kirjastosta: kaikki samat kuin Juniperissa ja MRG LPF/a." },
         { "cutoff", "FILTER", "CUTOFF", 20, 20000, 18000, 1000, fmHz, nullptr, [] (Params& p, float v) { p.cutoff = v; }, "Rajataajuus." },

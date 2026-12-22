@@ -86,6 +86,8 @@ struct Params
     int fit = 0; bool warpOn = false; Warp warp;                                      // ajan kulku: FIT ja WARP
     bool seqOn = false; int seqRate = 7, seqSteps = 16;                               // SLICE-kuvio
     float digiTone = 0.0f;
+    bool filterOn = true;                                                             // OFF = suodinta ei lasketa (säästää eniten tehoa)
+    bool fbFilter = false;                                                            // GRAIN FEEDBACK: kierros kulkee suotimen läpi
     c64::DigiParams digi;                                                             // C64 DIGI
     int sliceMode = slOff, sliceKey = 36, sliceGrid = 3; float sliceSens = 0.6f, sliceRnd = 0.0f; bool sliceOn = false;   // sliceOn: soi loppuun asti
     int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
@@ -172,6 +174,7 @@ inline int slices (const Params& p, const Sample& s, double a, double b, std::ar
 // rae: lähteen alkukohta, lukunopeus (näytteitä / ulostulonäyte, negatiivinen = takaperin), pituus ulostulonäytteinä
 struct Grain
 {
+    double c0 = 1.0, c1 = 1.0, cf = 2.0;   // Hann-ikkunan kosini rekursiolla (ei std::cos joka näytteelle)
     double src = 0.0, rate = 1.0, len = 0.0, k = 0.0;   // k alkaa murto-osasta: rae syntyy näytteiden välissä (muuten korkeat nuotit rahisevat)
     float gL = 1.0f, gR = 1.0f; bool on = false; int kind = 0;   // 0 = sample, 1 = oma ulostulo (FEEDBACK), 2 + i = valmiiksi laskettu puskuri i
 };
@@ -232,7 +235,7 @@ public:
         curNote = n; velocity = vel; released = false; sustained = false; startedAt = stamp;
         state = On; fadeG = 1.0; dir = 1; seq = opt.slice >= 0; addSt = opt.st; rvs = p.reverse != opt.flip;
         for (int k = 0; k < kEnvs; ++k) { eg[k].setup (p.env[(size_t) k]); eg[k].on(); }
-        filt[0].reset(); filt[1].reset();
+        filt[0].reset(); filt[1].reset(); filtWas = true; fbPre = fbPost = 0.0;
         rnd = rng.bi(); polyAT = 0.0; ageS = 0; gLs = -1.0;
         // START-kohde: arvioidaan nuotin alussa (verhot 0, LFO:t nykyarvollaan)
         double startMod = 0.0;
@@ -428,7 +431,23 @@ public:
             if (state == Fading) { fadeG *= kFade; if (fadeG < 1e-4) { state = Off; break; } }
             const double g = a1 * fadeG * eg0;
             // suodin ennen VCA:ta: resonanssi vaimenee verhon mukana eikä katkea naksahtaen äänen lopussa
-            const double fl = filt[0].process ((float) l), fr = filt[1].process ((float) r);
+            double fl = l, fr = r;
+            if (p.filterOn)
+            {
+                if (! filtWas) { filt[0].reset(); filt[1].reset(); filtWas = true; }
+                fl = filt[0].process ((float) l); fr = filt[1].process ((float) r);
+                // FB FILTER: kierrokseen menee suodatettu ääni, joten pilvi tummuu, kirkastuu tai jää soimaan resonanssilla.
+                // Suotimen oma tasoero (esim. SEM -10 dB) kumotaan hitaalla tasonseurannalla: suodin muuttaa kierroksen
+                // väriä, ei sitä, kasvaako vai hiipuuko pilvi (sen määrää FEEDBACK).
+                if (p.fbFilter && p.mode == emGrain && ringW > 0)
+                {
+                    const double kf = 1.0 / (0.1 * fs);
+                    fbPre += (l * l + r * r - fbPre) * kf; fbPost += (fl * fl + fr * fr - fbPost) * kf;
+                    const double gn = std::clamp (std::sqrt ((fbPre + 1e-12) / (fbPost + 1e-12)), 0.25, 4.0);
+                    ring[(size_t) (ringW - 1) & (ring.size() - 1)] = { (float) std::tanh (fl * gn), (float) std::tanh (fr * gn) };
+                }
+            }
+            else filtWas = false;
             L[i] += (float) (fl * g * gLs); R[i] += (float) (fr * g * gRs);
             if (eg[0].done() && ctr > 16) { state = Off; break; }
             if (ended && state == On) state = Fading;   // suotimen häntä ja tasajännite häivytetään, ei katkaista
@@ -540,7 +559,8 @@ private:
         {
             if (! g.on) continue;
             any = true;
-            double w = 0.5 - 0.5 * std::cos (2.0 * kPi * (g.k + 0.5) / g.len);
+            double w = 0.5 - 0.5 * g.c0;
+            { const double nx = g.cf * g.c0 - g.c1; g.c1 = g.c0; g.c0 = nx; }
             double a = 0, b = 0;
             const double x = g.src + g.k * g.rate;
             if (g.kind == 0) { rd.read (x, g.rate, a, b); w *= regionGain (x, s.rate); }
@@ -600,7 +620,7 @@ private:
             rd.read (src + q * rt, rt, x, y); b[k] = { (float) x, (float) y };
         }
         fft (b, N, false);
-        const float* m = sp->frame ((int) std::lround ((src + 0.5 * gl * rt) / kSpecHop));
+        const float* m = sp->frame ((int) std::lround ((src + 0.5 * gl * rt) / sp->hop));
         smoothSpectrum (m, envA.data(), std::max (2, (int) (280.0 * kSpecN / sp->rate)));
         float top = 1e-9f; for (int i = 0; i < kSpecBins; ++i) top = std::max (top, envA[(size_t) i]);
         const double F = std::exp2 (lv.formant / 12.0), toSrc = fs / N / (sp->rate / kSpecN);
@@ -721,19 +741,19 @@ private:
             if (fz.needHop())
             {
                 const double rp = readPos (p, s, loop, lpA, lpB);
-                FreezeState::spectrumAt (*sp, rp / kSpecHop, ratio, fs, magA.data());
-                if (p.mode == emMorph && sB != nullptr && sB->spec && sB->spec->frames > 1) morphInto (p, s, *sB, (rp - regA) / std::max (1.0, regB - regA), ratio);
-                fz.hop (magA.data(), lv.blur, lv.shimmer);
+                FreezeState::spectrumAt (*sp, rp / sp->hop, ratio, fs, magA.data());
+                bool st = FreezeState::balanceAt (*sp, rp / sp->hop, ratio, fs, balA.data());
+                if (p.mode == emMorph && sB != nullptr && sB->spec && sB->spec->frames > 1) st = morphInto (p, s, *sB, (rp - regA) / std::max (1.0, regB - regA), ratio, st);
+                fz.hop (magA.data(), lv.blur, lv.shimmer, st ? balA.data() : nullptr);
             }
-            const float v = fz.next();
-            l = r = v;
+            fz.next (l, r);
         }
         else
         {
             if (rs.sliceLeft <= 0.0)
             {
                 const double rp = readPos (p, s, loop, lpA, lpB);
-                const int f = std::clamp ((int) std::lround (rp / kSpecHop), 0, sp->frames - 1);
+                const int f = std::clamp ((int) std::lround (rp / sp->hop), 0, sp->frames - 1);
                 const double root = s.rootHz > 20.0 ? s.rootHz : 220.0;
                 const int n = lv.partials;
                 for (int i = 0; i < kPeaks; ++i)
@@ -746,7 +766,7 @@ private:
                     rs.tHz[(size_t) i] = hz; rs.tAmp[(size_t) i] = a;
                     if (rs.amp[(size_t) i] < 1e-4) rs.hz[(size_t) i] = hz;   // hiljainen oskillaattori hyppää suoraan
                 }
-                rs.sliceLeft = p.rsSlice > 0.001f ? p.rsSlice * fs : kSpecHop / srcPerOut;
+                rs.sliceLeft = p.rsSlice > 0.001f ? p.rsSlice * fs : sp->hop / srcPerOut;
             }
             rs.sliceLeft -= 1.0;
             const double kG = 1.0 - std::exp (-1.0 / std::max (1.0, p.rsGlide * fs));
@@ -781,10 +801,23 @@ private:
     }
     // MORPH: magA:n päälle sekoitus sample B:stä samasta suhteellisesta kohdasta. B viritetään A:n säveleen.
     //   BLEND = liuku A:sta B:hen, MULTIPLY = vain yhteiset taajuudet, VOCODE = B soi A:n puheella (A:n verho, B:n sävyt)
-    void morphInto (const Params& p, const Sample& s, const Sample& B, double rel, double ratio)
+    // Stereokuva liukuu samalla A:sta B:hen (mono = keskellä). Palauttaa true, jos tulos on stereo.
+    bool morphInto (const Params& p, const Sample& s, const Sample& B, double rel, double ratio, bool stA)
     {
         const double rb = s.rootHz > 20.0 && B.rootHz > 20.0 ? ratio * s.rootHz / B.rootHz : ratio;
-        FreezeState::spectrumAt (*B.spec, std::clamp (rel, 0.0, 1.0) * (B.spec->frames - 1), rb, fs, magB.data());
+        const double fB = std::clamp (rel, 0.0, 1.0) * (B.spec->frames - 1);
+        FreezeState::spectrumAt (*B.spec, fB, rb, fs, magB.data());
+        const bool stB = FreezeState::balanceAt (*B.spec, fB, rb, fs, envB.data());
+        if (stA || stB)
+        {
+            const float mm = (float) lv.morph;
+            for (size_t i = 0; i < (size_t) kSpecBins; ++i) { const float a = stA ? balA[i] : 0.5f, b = stB ? envB[i] : 0.5f; balA[i] = a + (b - a) * mm; }
+        }
+        morphMags (p, s, B);
+        return stA || stB;
+    }
+    void morphMags (const Params& p, const Sample& s, const Sample& B)
+    {
         const float m = (float) lv.morph, lev = B.peak > 1e-6f ? s.peak / B.peak : 1.0f;
         if (p.morphType == moBlend) { for (int b = 0; b < kSpecBins; ++b) magA[(size_t) b] += (magB[(size_t) b] * lev - magA[(size_t) b]) * m; return; }
         if (p.morphType == moVocode)
@@ -813,7 +846,8 @@ private:
     {
         if (len < 2.0) return;
         for (auto& g : grains)
-            if (! g.on) { g.on = true; g.src = src; g.rate = rt; g.len = len; g.k = frac; g.gL = (float) gL; g.gR = (float) gR; g.kind = kind; return; }
+            if (! g.on) { const double th = 2.0 * kPi / len; g.c0 = std::cos (th * (frac + 0.5)); g.c1 = std::cos (th * (frac - 0.5)); g.cf = 2.0 * std::cos (th);
+                          g.on = true; g.src = src; g.rate = rt; g.len = len; g.k = frac; g.gL = (float) gL; g.gR = (float) gR; g.kind = kind; return; }
     }
 
     double fs = 48000.0; int idx = 0;
@@ -836,7 +870,8 @@ private:
     std::array<double, 3> xfFor { -1.0, -1.0, -1.0 }; double xfCorr = 0.0;
     std::vector<std::complex<float>> ring; long long ringW = 0; double ringEnv = 0.0, fbDc[2] {};   // GRAIN FEEDBACK
     std::array<std::vector<std::complex<float>>, 3> fbuf; int nextBuf = 0;               // KEEP FORMANT: kaksi soi, kolmas laskettavana
-    std::array<float, kSpecBins> magA {}, magB {}, envA {}, envB {};
+    std::array<float, kSpecBins> magA {}, magB {}, envA {}, envB {}, balA {};
+    bool filtWas = true; double fbPre = 0.0, fbPost = 0.0;
     Rng rng;
     FreezeState fz; ResynthState rs;
 };
