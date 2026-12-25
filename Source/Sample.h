@@ -35,13 +35,13 @@ struct Sample
     std::string name;
     // aaltomuodon kuva (käyttöliittymä): huiput 1024 palassa
     std::vector<float> overview;
-    // STRETCH: perusjaksojen merkit (näytteinä, murto-osan tarkkuudella, nousevat), vain sävelkorkeiselle samplelle (enintään 120 s)
+    // STRETCH: perusjaksojen merkit (näytteinä, murto-osan tarkkuudella, nousevat), vain sävelkorkeiselle samplelle
     std::vector<double> marks;
     double voiced = 0.0;           // osuus energiasta, jossa peräkkäiset jaksot ovat samanlaisia (0..1): alle 0,6 = ei yksiääninen (rummut, soinnut)
     bool melodic() const { return ! marks.empty() && voiced >= 0.6; }
     // iskut (STRETCHin KEEP HITS, SLICE HITS): alkukohdat nousevassa järjestyksessä ja voimakkuudet 0..1
     std::vector<int> onsets; std::vector<float> onsetStr;
-    // FREEZE / RESYNTH: spektrianalyysi (enintään 60 s)
+    // FREEZE / RESYNTH / MORPH: spektrianalyysi (koko sample; pitkässä samplessa harvempi hyppy)
     std::shared_ptr<Spectral> spec;
     // lähin merkki kohtaan pos (indeksi marks-taulukkoon)
     int markNear (double pos) const
@@ -128,7 +128,7 @@ inline std::vector<double> pitchMarks (const std::vector<float>& L, const std::v
 {
     double eAll = 1e-12, eGood = 0.0;
     std::vector<double> m;
-    if (rootHz < 25.0 || n < 64 || n > (int) (120.0 * rate)) return m;
+    if (rootHz < 25.0 || n < 64 || n > (int) (660.0 * rate)) return m;
     std::vector<float> x ((size_t) n);
     for (int i = 0; i < n; ++i) x[(size_t) i] = 0.5f * (L[(size_t) i] + R[(size_t) i]);
     const double P0 = rate / rootHz;
@@ -241,7 +241,7 @@ inline std::shared_ptr<Sample> build (const std::vector<float>& inL, const std::
     s->peak = pk;
     s->marks = pitchMarks (s->ch[0], s->ch[1], s->length, rate, s->rootHz, &s->voiced);
     findOnsets (*s);
-    s->spec = analyzeSpectrum (s->ch[0], s->ch[1], s->length, rate);
+    s->spec = analyzeSpectrum (s->ch[0], s->ch[1], s->length, rate, channels > 1);
     s->overview.assign (1024, 0.0f);
     for (int i = 0; i < s->length; ++i)
     {

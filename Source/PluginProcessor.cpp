@@ -11,7 +11,7 @@ static juce::PropertiesFile::Options settingsOptions()
 }
 
 TaikinaProcessor::TaikinaProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true).withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", tk::createLayout()),
       engine (std::make_unique<tk::Engine>())
 {
@@ -25,7 +25,7 @@ TaikinaProcessor::TaikinaProcessor()
     themeIdx = pf.getIntValue ("theme", 0);
     startTimer (100);
 }
-TaikinaProcessor::~TaikinaProcessor() { stopTimer(); }
+TaikinaProcessor::~TaikinaProcessor() { stopTimer(); cancelJob(); }
 
 void TaikinaProcessor::setTheme (int t)
 {
@@ -36,7 +36,8 @@ void TaikinaProcessor::setTheme (int t)
 
 bool TaikinaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    const auto in = layouts.getMainInputChannelSet();   // sisääntulo vain äänitystä varten: saa puuttua
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() && (in.isDisabled() || in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
 }
 
 void TaikinaProcessor::prepareToPlay (double sampleRate, int)
@@ -69,6 +70,22 @@ tk::FlattenOpts TaikinaProcessor::flattenOpts() const
 void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    if (int st = recState.load (std::memory_order_relaxed); st == 1 || st == 2)   // äänitys sisääntulosta (ennen kuin puskuri tyhjennetään)
+    {
+        const auto in = getBusCount (true) > 0 ? getBusBuffer (buffer, true, 0) : juce::AudioBuffer<float>();
+        const int nc = in.getNumChannels(), n = in.getNumSamples();
+        if (nc > 0 && n > 0)
+        {
+            const float* a = in.getReadPointer (0); const float* b = in.getReadPointer (nc > 1 ? 1 : 0);
+            if (st == 1 && std::max (in.getMagnitude (0, 0, n), in.getMagnitude (nc > 1 ? 1 : 0, 0, n)) > 0.003f) { int e = 1; if (recState.compare_exchange_strong (e, 2)) st = 2; }
+            if (st == 2)
+            {
+                const int len = recLen.load (std::memory_order_relaxed), m = std::min (n, (int) recL.size() - len);
+                if (m > 0) { std::copy (a, a + m, recL.begin() + len); std::copy (b, b + m, recR.begin() + len); recLen.store (len + m, std::memory_order_relaxed); }
+                if (m < n) { int e = 2; recState.compare_exchange_strong (e, 3); }   // täynnä
+            }
+        }
+    }
     buffer.clear();
     if (! prepared || buffer.getNumChannels() < 2) return;
     if (auto* s = pending.load(); s != active) { active = s; engine->setSample (s); }
@@ -180,6 +197,7 @@ juce::String TaikinaProcessor::copyToB()
 }
 juce::String TaikinaProcessor::swapAB()
 {
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
     if (origL.empty() || ! rawB) return "SWAP NEEDS BOTH SAMPLES (LOAD B FIRST)";
     pushUndo();
     auto a = std::make_shared<Raw> (Raw { origL, origR, origCh, origRate, origRootHz, origName, edited, samplePath });
@@ -240,6 +258,7 @@ void TaikinaProcessor::readExtras (const juce::ValueTree& t)
 }
 bool TaikinaProcessor::loadSampleData (std::vector<float> L, std::vector<float> R, int channels, double rate, const juce::String& name)
 {
+    cancelJob();   // uusi sample: kesken oleva muokkaus koski vanhaa
     setOriginal (std::move (L), std::move (R), channels, rate, -1.0, name, false);
     undos.clear();   // uusi sample: vanhan muokkaushistoria ei koske sitä
     lastError.clear();
@@ -268,6 +287,7 @@ void TaikinaProcessor::pushUndo()
 }
 juce::String TaikinaProcessor::undo()
 {
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
     if (undos.empty()) return "NOTHING TO UNDO";
     Undo u = std::move (undos.back()); undos.pop_back();
     apvts.replaceState (u.state);
@@ -275,6 +295,7 @@ juce::String TaikinaProcessor::undo()
     samplePath = u.path;
     if (u.b != rawB) setB (u.b);
     setOriginal (std::move (u.L), std::move (u.R), u.ch, u.rate, u.rootHz, u.name, u.edited);
+    filterSeen = filterNow();
     return "UNDO: " + origName;
 }
 static void setParam (juce::AudioProcessorValueTreeState& a, const juce::String& id, float v)
@@ -297,12 +318,71 @@ juce::String TaikinaProcessor::applyPreset (int index)
         for (const auto& x : ps.v) if (juce::String (x.first) == d.id) { v = x.second; named = true; }
         if (named || ! keep) setParam (apvts, d.id, v);
     }
+    // presetti, joka säätää suodinta, myös kytkee sen päälle
+    for (const auto& x : ps.v) for (auto* f : { "ftype", "cutoff", "reso", "drive", "fenv" }) if (juce::String (x.first) == f) setParam (apvts, "filterOn", 1.0f);
+    for (const auto& x : ps.v) if (juce::String (x.first).endsWith ("dst") && (x.second == tk::mdCutoff || x.second == tk::mdReso || x.second == tk::mdDrive)) setParam (apvts, "filterOn", 1.0f);
+    filterSeen = filterNow();
     return "PRESET: " + juce::String (ps.name);
 }
-juce::String TaikinaProcessor::edit (EditOp op)
+// ---------------------------------------------------------------------------
+// taustatyöt: raskas osa säikeessä, tulos otetaan käyttöön viestisäikeessä (ajastin)
+juce::String TaikinaProcessor::runJob (const juce::String& name, Work w, bool async)
 {
+    if (! async) { static const std::atomic<bool> never { false }; const auto ap = w (never); return ap ? ap() : juce::String(); }
+    job = std::make_unique<Job>();
+    Job* j = job.get();
+    j->th = std::thread ([j, w] { j->apply = w (j->cancel); j->done.store (true); });
+    return "WORKING: " + name + " ...";
+}
+void TaikinaProcessor::cancelJob()
+{
+    if (! job) return;
+    job->cancel.store (true); job->th.join(); job.reset();
+}
+void TaikinaProcessor::adopt (Built& b, bool isEdited)
+{
+    origL = std::move (b.L); origR = std::move (b.R); origCh = b.ch; origRate = b.rate; origName = b.name; edited = isEdited; ++origVersion;
+    builtWith = b.fo; origRootHz = b.built->rootHz;
+    publish (b.built);
+}
+std::vector<float> TaikinaProcessor::filterNow() const
+{
+    std::vector<float> v;
+    for (auto* id : { "ftype", "cutoff", "reso", "drive", "luonne", "fkey", "fenv", "fvel" }) v.push_back (apvts.getRawParameterValue (id)->load());
+    for (int k = 1; k <= tk::kRows; ++k)   // matriisin rivi, joka ohjaa suodinta
+    {
+        const int dst = juce::roundToInt (apvts.getRawParameterValue ("m" + juce::String (k) + "dst")->load());
+        const bool on = apvts.getRawParameterValue ("m" + juce::String (k) + "src")->load() > 0.5f && (dst == tk::mdCutoff || dst == tk::mdReso || dst == tk::mdDrive || dst == tk::mdChar);
+        v.push_back (on ? 1.0f : 0.0f);
+    }
+    return v;
+}
+
+juce::String TaikinaProcessor::mutate (float amount)
+{
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
+    pushUndo();
+    static const juce::StringArray skip { "tune", "fine", "formant", "grFbPitch", "pan", "velAmp", "keytrack", "cutoff" };
+    auto& rnd = juce::Random::getSystemRandom(); int changed = 0;
+    const bool filt = apvts.getRawParameterValue ("filterOn")->load() > 0.5f;
+    for (const auto& d : tk::defs())
+    {
+        const juce::String id (d.id);
+        if (d.fmt == tk::fmChoice || d.fmt == tk::fmBool || d.fmt == tk::fmInt || d.fmt == tk::fmNote || d.offline) continue;
+        bool keep = (skip.contains (id) && ! (id == "cutoff" && filt)); for (auto* k : tk::presetKeeps()) keep |= id == k;
+        if (keep || rnd.nextFloat() > 0.4f) continue;
+        auto* prm = apvts.getParameter (id);
+        setParam (apvts, id, prm->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, prm->getValue() + (rnd.nextFloat() + rnd.nextFloat() - 1.0f) * amount)));
+        ++changed;
+    }
+    filterSeen = filterNow();   // muuntelu ei kytke suodinta päälle
+    return "MUTATED " + juce::String (changed) + " controls (UNDO brings the old sound back)";
+}
+
+juce::String TaikinaProcessor::edit (EditOp op, bool async)
+{
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
     if (origL.empty()) return "NO SAMPLE";
-    using namespace tk::edit;
     const auto n = (double) origL.size();
     const float s0 = apvts.getRawParameterValue ("start")->load(), e0 = apvts.getRawParameterValue ("end")->load();
     const float ls = apvts.getRawParameterValue ("loopStart")->load(), le = apvts.getRawParameterValue ("loopEnd")->load();
@@ -312,123 +392,188 @@ juce::String TaikinaProcessor::edit (EditOp op)
     const double factor = op == edExtreme4 ? 4.0 : op == edExtreme8 ? 8.0 : 16.0;
     if ((extremeOp || specOp || op == edSeamless) && n < 2048) return "SAMPLE IS TOO SHORT";
     if (extremeOp && n / origRate >= 179.0) return "SAMPLE IS ALREADY OVER 3 MIN";
-    pushUndo();
-    auto L = origL, R = origR; int ch = origCh; double root = origRootHz; juce::String msg;
-    switch (op)
+    static const char* const titles[] = { "CROP", "TRIM SILENCE", "NORMALIZE", "FADE EDGES", "REVERSE", "SEAMLESS LOOP", "EXTREME STRETCH x4", "EXTREME STRETCH x8", "EXTREME STRETCH x16",
+                                          "KEEP TONE", "KEEP HITS", "SPECTRAL GATE", "SPECTRAL BLUR" };
+    const juce::String msg = titles[op], name = origName;
+    const auto src = std::make_shared<Built>();   // kopio: säie ei koske alkuperäiseen
+    src->L = origL; src->R = origR; src->ch = origCh; src->rate = origRate; src->name = origName; src->fo = flattenOpts();
+    const double root = origRootHz;
+    return runJob (msg, [=] (const std::atomic<bool>& cancel) -> Apply
     {
-        case edCrop: crop (L, R, (int) a, (int) b); msg = "CROP"; break;
-        case edTrim: trim (L, R, origRate); msg = "TRIM SILENCE"; break;
-        case edNormalize: normalize (L, R); msg = "NORMALIZE"; break;
-        case edFade: fade (L, R, (int) (0.005 * origRate), (int) (0.05 * origRate)); msg = "FADE EDGES"; break;
-        case edReverse: reverse (L, R); msg = "REVERSE"; break;
-        case edSeamless: seamless (L, R); msg = "SEAMLESS LOOP"; break;
-        case edKeepTone: spectralEdit (L, R, Spec::keepTone); msg = "KEEP TONE"; break;
-        case edKeepHits: spectralEdit (L, R, Spec::keepHits); msg = "KEEP HITS"; break;
-        case edGate: spectralEdit (L, R, Spec::gate); msg = "SPECTRAL GATE"; break;
-        case edBlur: spectralEdit (L, R, Spec::blur); msg = "SPECTRAL BLUR"; break;
-        default: extreme (L, R, origRate, factor); ch = 2; msg = "EXTREME STRETCH x" + juce::String ((int) factor); break;
-    }
-    // kohdat seuraavat dataa
-    const double m = (double) L.size();
-    if (auto w = warp(); w.n > 0)
-    {
-        tk::Warp o;
-        if (op == edCrop)   // merkit rajatulla alueella säilyvät omilla kohdillaan
+        using namespace tk::edit;
+        auto& L = src->L; auto& R = src->R; const double sr = src->rate;
+        switch (op)
         {
-            o.spd[0] = (float) w.at (a / n);
-            for (int i = 0; i < w.n; ++i) if (const double q = (w.pos[(size_t) i] * n - a) / m; q > 0.0 && q < 1.0) { o.pos[(size_t) o.n++] = (float) q; o.spd[(size_t) o.n] = w.spd[(size_t) i + 1]; }
-            setWarp (o);
+            case edCrop: crop (L, R, (int) a, (int) b); break;
+            case edTrim: trim (L, R, sr); break;
+            case edNormalize: normalize (L, R); break;
+            case edFade: fade (L, R, (int) (0.005 * sr), (int) (0.05 * sr)); break;
+            case edReverse: reverse (L, R); break;
+            case edSeamless: seamless (L, R); break;
+            case edKeepTone: spectralEdit (L, R, Spec::keepTone, 1, &cancel); break;
+            case edKeepHits: spectralEdit (L, R, Spec::keepHits, 1, &cancel); break;
+            case edGate: spectralEdit (L, R, Spec::gate, 1, &cancel); break;
+            case edBlur: spectralEdit (L, R, Spec::blur, 1, &cancel); break;
+            default: extreme (L, R, sr, factor, 1, 180.0, &cancel); src->ch = 2; break;
         }
-        else if (op == edReverse) { o.n = w.n; for (int i = 0; i < w.n; ++i) o.pos[(size_t) i] = 1.0f - w.pos[(size_t) (w.n - 1 - i)]; for (int i = 0; i <= w.n; ++i) o.spd[(size_t) i] = w.spd[(size_t) (w.n - i)]; setWarp (o); }
-        else if (op == edTrim || op == edSeamless) setWarp (o);
-    }
-    if (op == edCrop)
-    {
-        setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f);
-        setParam (apvts, "loopStart", (float) juce::jlimit (0.0, 1.0, (ls * n - a) / m)); setParam (apvts, "loopEnd", (float) juce::jlimit (0.0, 1.0, (le * n - a) / m));
-    }
-    else if (op == edReverse)
-    {
-        setParam (apvts, "start", 1.0f - std::max (s0, e0)); setParam (apvts, "end", 1.0f - std::min (s0, e0));
-        setParam (apvts, "loopStart", 1.0f - std::max (ls, le)); setParam (apvts, "loopEnd", 1.0f - std::min (ls, le));
-    }
-    else if (op == edTrim) { setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f); }
-    else if (op == edSeamless)
-    {
-        setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f); setParam (apvts, "loopStart", 0.0f); setParam (apvts, "loopEnd", 1.0f);
-        setParam (apvts, "xfade", 0.0f); setParam (apvts, "loopMode", 1.0f);
-    }
-    setOriginal (std::move (L), std::move (R), ch, origRate, root, origName, true);
-    return msg + ": " + juce::String (m / origRate, 2) + " s";
+        if (cancel.load()) return {};
+        src->built = tk::build (L, R, src->ch, sr, name.toStdString(), src->fo, root);
+        return [=] () -> juce::String
+        {
+            pushUndo();
+            // kohdat seuraavat dataa
+            const double m = (double) src->L.size();
+            if (auto w = warp(); w.n > 0)
+            {
+                tk::Warp o;
+                if (op == edCrop)   // merkit rajatulla alueella säilyvät omilla kohdillaan
+                {
+                    o.spd[0] = (float) w.at (a / n);
+                    for (int i = 0; i < w.n; ++i) if (const double q = (w.pos[(size_t) i] * n - a) / m; q > 0.0 && q < 1.0) { o.pos[(size_t) o.n++] = (float) q; o.spd[(size_t) o.n] = w.spd[(size_t) i + 1]; }
+                    setWarp (o);
+                }
+                else if (op == edReverse) { o.n = w.n; for (int i = 0; i < w.n; ++i) o.pos[(size_t) i] = 1.0f - w.pos[(size_t) (w.n - 1 - i)]; for (int i = 0; i <= w.n; ++i) o.spd[(size_t) i] = w.spd[(size_t) (w.n - i)]; setWarp (o); }
+                else if (op == edTrim || op == edSeamless) setWarp (o);
+            }
+            if (op == edCrop)
+            {
+                setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f);
+                setParam (apvts, "loopStart", (float) juce::jlimit (0.0, 1.0, (ls * n - a) / m)); setParam (apvts, "loopEnd", (float) juce::jlimit (0.0, 1.0, (le * n - a) / m));
+            }
+            else if (op == edReverse)
+            {
+                setParam (apvts, "start", 1.0f - std::max (s0, e0)); setParam (apvts, "end", 1.0f - std::min (s0, e0));
+                setParam (apvts, "loopStart", 1.0f - std::max (ls, le)); setParam (apvts, "loopEnd", 1.0f - std::min (ls, le));
+            }
+            else if (op == edTrim) { setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f); }
+            else if (op == edSeamless)
+            {
+                setParam (apvts, "start", 0.0f); setParam (apvts, "end", 1.0f); setParam (apvts, "loopStart", 0.0f); setParam (apvts, "loopEnd", 1.0f);
+                setParam (apvts, "xfade", 0.0f); setParam (apvts, "loopMode", 1.0f);
+            }
+            const double rt = src->rate;
+            adopt (*src, true);
+            return msg + ": " + juce::String (m / rt, 2) + " s";
+        };
+    }, async);
 }
 
-juce::String TaikinaProcessor::resample (double holdSec, bool withFx)
+juce::String TaikinaProcessor::resample (double holdSec, bool withFx, bool async)
 {
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
     if (! published) return "NO SAMPLE";
     const double sr = prepared ? rate : 48000.0;
     auto p = readParams();
     const bool pattern = p.seqOn && p.sliceMode != tk::slOff;   // kuvio äänitetään sellaisenaan, muuten koko sample yhtenä nuottina
     if (! pattern) p.sliceMode = tk::slOff;
     const int note = pattern ? p.sliceKey : juce::jlimit (0, 127, p.autoRoot ? juce::roundToInt (published->rootNote) : p.root);
-    auto e = std::make_unique<tk::Engine>();
-    e->prepare (sr); e->setSample (published.get()); e->setSampleB (publishedB.get()); e->setParams (p);
-    for (int i = 0; i < tk::kSeqSteps; ++i) e->setSeqStep (i, seqSlice[(size_t) i].load(), seqRev[(size_t) i].load());
-    for (int k = 0; k < tk::kLfos; ++k) for (int i = 0; i < tk::kSteps; ++i) e->steps (k).setStep (i, steps[(size_t) k][(size_t) i].load());
-    std::array<std::unique_ptr<tk::FxUnit>, tk::kFxSlots> units;
-    if (withFx) for (int k = 0; k < tk::kFxSlots; ++k) units[(size_t) k] = tk::makeFx (p.fx[(size_t) k].type, sr, (uint32_t) (k + 1));
+    const std::shared_ptr<const tk::Sample> smp = published, smpB = publishedB;   // pysyvät elossa työn ajan
+    std::array<int, tk::kSeqSteps> sq {}; std::array<bool, tk::kSeqSteps> sr2 {};
+    for (int i = 0; i < tk::kSeqSteps; ++i) { sq[(size_t) i] = seqSlice[(size_t) i].load(); sr2[(size_t) i] = seqRev[(size_t) i].load(); }
+    const auto st = std::make_shared<std::array<std::array<float, tk::kSteps>, tk::kLfos>>();
+    for (int k = 0; k < tk::kLfos; ++k) for (int i = 0; i < tk::kSteps; ++i) (*st)[(size_t) k][(size_t) i] = steps[(size_t) k][(size_t) i].load();
     const double bpm = shownBpm.load();
-    e->setTransport (bpm, 0.0, false);
-    constexpr int bs = 256;
-    const int hold = (int) (holdSec * sr), maxLen = hold + (int) (12.0 * sr);
-    std::vector<float> L, R; L.reserve ((size_t) maxLen); R.reserve ((size_t) maxLen);
-    std::array<float, bs> l, r;
-    e->noteOn (note, 1.0f);
-    float pk = 0.0f; int quiet = 0;
-    for (int at = 0; at < maxLen; at += bs)
-    {
-        if (at >= hold && at < hold + bs) e->noteOff (note);
-        l.fill (0.0f); r.fill (0.0f);
-        e->render (l.data(), r.data(), bs);
-        double fm[tk::kFxSlots * 2]; e->fxMods (fm);
-        tk::FxCtx c; c.bpm = bpm; c.ppq = -1.0;
-        for (int k = 0; k < tk::kFxSlots; ++k)
-            if (auto* u = units[(size_t) k].get())
-            {
-                auto fp = p.fx[(size_t) k];
-                fp.a = (float) juce::jlimit (0.0, 1.0, fp.a + fm[2 * k]); fp.mix = (float) juce::jlimit (0.0, 1.0, fp.mix + fm[2 * k + 1]);
-                u->set (fp, c); u->process (l.data(), r.data(), bs, c);
-            }
-        float bp = 0.0f;
-        for (int i = 0; i < bs; ++i)
-        {
-            if (! std::isfinite (l[(size_t) i]) || ! std::isfinite (r[(size_t) i])) l[(size_t) i] = r[(size_t) i] = 0.0f;
-            bp = std::max ({ bp, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) });
-        }
-        L.insert (L.end(), l.begin(), l.end()); R.insert (R.end(), r.begin(), r.end());
-        pk = std::max (pk, bp);
-        quiet = bp < 0.0005f * std::max (pk, 0.001f) ? quiet + bs : 0;
-        if (e->activeVoices() == 0 && quiet > (int) (0.2 * sr)) break;   // häntä loppui
-    }
-    if (pk < 1e-5f) return "RESAMPLE: THE SOUND IS SILENT";
-    pushUndo();
-    tk::edit::trim (L, R, sr, -66.0);
-    tk::edit::fade (L, R, 0, (int) (0.01 * sr));
-    if (pk > 0.98f) tk::edit::normalize (L, R, 0.98f);
-    if (pattern) if (auto* rp = apvts.getParameter ("autoRoot")) rp->setValueNotifyingHost (1.0f);
-    // säädöt soivat nyt samplessa: nollataan ne, etteivät ne vaikuta kahdesti. AUTO ROOT, ROOT, LEVEL, VOICES ja makrojen arvot jäävät.
-    static const juce::StringArray keepIds { "autoRoot", "root", "interp", "level", "velAmp", "poly", "keytrack", "mac1", "mac2", "mac3", "mac4" };
-    for (const auto& d : tk::defs())
-    {
-        const juce::String id (d.id);
-        if (keepIds.contains (id) || (! withFx && id.startsWith ("fx"))) continue;
-        setParam (apvts, id, id == "fx4type" ? 0.0f : d.def);
-    }
+    const auto fo = flattenOpts();
     const double hz = pattern || (p.autoRoot && origRootHz <= 20.0) ? 0.0 : 440.0 * std::exp2 ((note - 69) / 12.0);
     auto nm = origName.upToLastOccurrenceOf (" R", false, false);
     const int gen = origName == nm ? 1 : origName.fromLastOccurrenceOf (" R", false, false).getIntValue() + 1;
     if (gen <= 1) nm = origName;
-    setOriginal (std::move (L), std::move (R), 2, sr, hz, nm + " R" + juce::String (std::max (1, gen)), true);
-    return "RESAMPLED " + juce::String ((double) origL.size() / sr, 1) + " s, controls reset (UNDO brings both back)";
+    const juce::String newName = nm + " R" + juce::String (std::max (1, gen));
+    return runJob ("RESAMPLE", [=] (const std::atomic<bool>& cancel) -> Apply
+    {
+        auto e = std::make_unique<tk::Engine>();
+        e->prepare (sr); e->setSample (smp.get()); e->setSampleB (smpB.get()); e->setParams (p);
+        for (int i = 0; i < tk::kSeqSteps; ++i) e->setSeqStep (i, sq[(size_t) i], sr2[(size_t) i]);
+        for (int k = 0; k < tk::kLfos; ++k) for (int i = 0; i < tk::kSteps; ++i) e->steps (k).setStep (i, (*st)[(size_t) k][(size_t) i]);
+        std::array<std::unique_ptr<tk::FxUnit>, tk::kFxSlots> units;
+        if (withFx) for (int k = 0; k < tk::kFxSlots; ++k) units[(size_t) k] = tk::makeFx (p.fx[(size_t) k].type, sr, (uint32_t) (k + 1));
+        e->setTransport (bpm, 0.0, false);
+        constexpr int bs = 256;
+        const int hold = (int) (holdSec * sr), maxLen = hold + (int) (12.0 * sr);
+        const auto res = std::make_shared<Built>();
+        auto& L = res->L; auto& R = res->R; L.reserve ((size_t) maxLen); R.reserve ((size_t) maxLen);
+        std::array<float, bs> l, r;
+        e->noteOn (note, 1.0f);
+        float pk = 0.0f; int quiet = 0;
+        for (int at = 0; at < maxLen; at += bs)
+        {
+            if (cancel.load()) return {};
+            if (at >= hold && at < hold + bs) e->noteOff (note);
+            l.fill (0.0f); r.fill (0.0f);
+            e->render (l.data(), r.data(), bs);
+            double fm[tk::kFxSlots * 2]; e->fxMods (fm);
+            tk::FxCtx c; c.bpm = bpm; c.ppq = -1.0;
+            for (int k = 0; k < tk::kFxSlots; ++k)
+                if (auto* u = units[(size_t) k].get())
+                {
+                    auto fp = p.fx[(size_t) k];
+                    fp.a = (float) juce::jlimit (0.0, 1.0, fp.a + fm[2 * k]); fp.mix = (float) juce::jlimit (0.0, 1.0, fp.mix + fm[2 * k + 1]);
+                    u->set (fp, c); u->process (l.data(), r.data(), bs, c);
+                }
+            float bp = 0.0f;
+            for (int i = 0; i < bs; ++i)
+            {
+                if (! std::isfinite (l[(size_t) i]) || ! std::isfinite (r[(size_t) i])) l[(size_t) i] = r[(size_t) i] = 0.0f;
+                bp = std::max ({ bp, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) });
+            }
+            L.insert (L.end(), l.begin(), l.end()); R.insert (R.end(), r.begin(), r.end());
+            pk = std::max (pk, bp);
+            quiet = bp < 0.0005f * std::max (pk, 0.001f) ? quiet + bs : 0;
+            if (e->activeVoices() == 0 && quiet > (int) (0.2 * sr)) break;   // häntä loppui
+        }
+        if (pk < 1e-5f) return [] { return juce::String ("RESAMPLE: THE SOUND IS SILENT"); };
+        tk::edit::trim (L, R, sr, -66.0);
+        tk::edit::fade (L, R, 0, (int) (0.01 * sr));
+        if (pk > 0.98f) tk::edit::normalize (L, R, 0.98f);
+        res->ch = 2; res->rate = sr; res->name = newName; res->fo = fo;
+        res->built = tk::build (L, R, 2, sr, newName.toStdString(), fo, hz);
+        return [=] () -> juce::String
+        {
+            pushUndo();
+            // säädöt soivat nyt samplessa: nollataan ne, etteivät ne vaikuta kahdesti. AUTO ROOT, ROOT, LEVEL, VOICES ja makrojen arvot jäävät.
+            static const juce::StringArray keepIds { "autoRoot", "root", "interp", "level", "velAmp", "poly", "keytrack", "mac1", "mac2", "mac3", "mac4" };
+            for (const auto& d : tk::defs())
+            {
+                const juce::String id (d.id);
+                if (keepIds.contains (id) || (! withFx && id.startsWith ("fx"))) continue;
+                setParam (apvts, id, id == "fx4type" ? 0.0f : d.def);
+            }
+            if (pattern) setParam (apvts, "autoRoot", 1.0f);
+            filterSeen = filterNow();
+            const double secs = (double) res->L.size() / sr;
+            adopt (*res, true);
+            return "RESAMPLED " + juce::String (secs, 1) + " s, controls reset (UNDO brings both back)";
+        };
+    }, async);
+}
+
+// ---------------------------------------------------------------------------
+// äänitys sisääntulosta
+juce::String TaikinaProcessor::toggleRecord()
+{
+    const int st = recState.load();
+    if (st == 1 || st == 2) { recState.store (3); return st == 1 ? "RECORDING CANCELLED" : juce::String(); }
+    if (st == 3) return {};
+    if (busy()) return "BUSY: WAIT FOR THE CURRENT JOB";
+    if (! prepared) return "AUDIO IS NOT RUNNING";
+    if (getTotalNumInputChannels() == 0) return "NO AUDIO INPUT: route a track or an input to Taikina in the host";
+    recRate = rate;
+    recL.assign ((size_t) (60.0 * rate), 0.0f); recR.assign (recL.size(), 0.0f);
+    recLen.store (0); recSeen = false;
+    recState.store (1);
+    return "REC ARMED: starts when sound comes in, stops with STOP or after 60 s";
+}
+void TaikinaProcessor::finishRecording()
+{
+    const int n = juce::jlimit (0, (int) recL.size(), recLen.load());
+    std::vector<float> L (recL.begin(), recL.begin() + n), R (recR.begin(), recR.begin() + n);
+    recL = {}; recR = {}; recLen.store (0); recState.store (0);
+    if (n < (int) (0.05 * recRate)) { jobMsg = n == 0 ? "" : "NOTHING RECORDED"; jobVersion.fetch_add (1); return; }
+    tk::edit::fade (L, R, 0, (int) (0.005 * recRate));
+    pushUndo();
+    samplePath = juce::File();
+    setOriginal (L, R, L == R ? 1 : 2, recRate, -1.0, "rec " + juce::String (++recCount).paddedLeft ('0', 3), true);
+    jobMsg = "RECORDED " + juce::String (n / recRate, 1) + " s (UNDO brings the old sample back)"; jobVersion.fetch_add (1);
 }
 
 juce::File TaikinaProcessor::exportDir() const { return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Taikina"); }
@@ -454,6 +599,44 @@ juce::String TaikinaProcessor::exportWav()
     const auto& s = *published;   // FLATTEN mukana, kuten kuuluu
     const bool ok = writeAudio (wav, f.createOutputStream(), s.ch[0], s.ch[1], s.channels > 1 ? 2 : 1, s.rate, s.peak > 1.0f ? 32 : 24);
     return ok ? "EXPORTED " + f.getFullPathName() : "CANNOT WRITE " + f.getFullPathName();
+}
+// Palat numeroituina WAVeina omaan kansioonsa ja iskujen ajoitus MIDI-tiedostona (nuotit FIRST KEYstä ylöspäin, tempo
+// isännästä): kansion voi vetää rumpukoneeseen kitiksi ja MIDIn DAWiin grooveksi. SLICE OFF = palat iskuista.
+juce::String TaikinaProcessor::exportSlices()
+{
+    if (! published) return "NO SAMPLE";
+    auto p = readParams(); if (p.sliceMode == tk::slOff) p.sliceMode = tk::slHits;
+    const auto& s = *published;
+    const double a = std::min (p.start, p.end) * s.length, b = std::max (p.start, p.end) * s.length;
+    std::array<double, tk::kMaxSlices + 1> sl {}; const int cnt = tk::slices (p, s, a, b, sl);
+    if (cnt < 1) return "NO SLICES IN THE RANGE S - E";
+    const auto base = juce::File::createLegalFileName (origName.isEmpty() ? juce::String ("sample") : origName).substring (0, 50);
+    juce::File dir; int k = 1;
+    do dir = exportDir().getChildFile (base + " slices " + juce::String (k++).paddedLeft ('0', 2)); while (dir.exists() && k < 1000);
+    if (! dir.createDirectory()) return "CANNOT CREATE " + dir.getFullPathName();
+    const double bpm = shownBpm.load(); constexpr int tpq = 960;
+    juce::MidiMessageSequence seq; seq.addEvent (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (60.0e6 / bpm)), 0.0);
+    juce::WavAudioFormat wav; int written = 0;
+    for (int i = 0; i < cnt; ++i)
+    {
+        const int i0 = (int) sl[(size_t) i], i1 = std::max (i0 + 1, (int) sl[(size_t) i + 1]);
+        std::vector<float> L (s.ch[0].begin() + i0, s.ch[0].begin() + i1), R (s.ch[1].begin() + i0, s.ch[1].begin() + i1);
+        const float pk = tk::edit::peakOf (L, R);
+        tk::edit::fade (L, R, 0, std::min ((int) L.size(), (int) (0.002 * s.rate)));   // palan loppu ei naksahda
+        const auto f = dir.getChildFile (base + "_" + juce::String (i + 1).paddedLeft ('0', 2) + ".wav");
+        if (writeAudio (wav, f.createOutputStream(), L, R, s.channels > 1 ? 2 : 1, s.rate, 24)) ++written;
+        const int note = p.sliceKey + i; if (note > 127) continue;
+        const double t0 = (i0 - a) / s.rate * bpm / 60.0 * tpq, t1 = (i1 - a) / s.rate * bpm / 60.0 * tpq;
+        const auto vel = (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (127.0f * std::sqrt (pk / std::max (1e-6f, s.peak))));
+        seq.addEvent (juce::MidiMessage::noteOn (1, note, vel), t0); seq.addEvent (juce::MidiMessage::noteOff (1, note), std::max (t0 + 1.0, t1 - 1.0));
+    }
+    seq.updateMatchedPairs();
+    juce::MidiFile mf; mf.setTicksPerQuarterNote (tpq); mf.addTrack (seq);
+    const auto midi = dir.getChildFile (base + "_groove_" + juce::String (juce::roundToInt (bpm)) + "bpm.mid");
+    bool midiOk = false;
+    if (auto os = midi.createOutputStream()) midiOk = mf.writeTo (*os);
+    if (written != cnt || ! midiOk) return "EXPORT FAILED IN " + dir.getFullPathName();
+    return "EXPORTED " + juce::String (cnt) + " SLICES + GROOVE MIDI (" + juce::String (juce::roundToInt (bpm)) + " BPM): " + dir.getFullPathName();
 }
 juce::String TaikinaProcessor::pack (const std::vector<float>& L, const std::vector<float>& R, int ch, double sr)
 {
@@ -532,6 +715,20 @@ void TaikinaProcessor::swapFx (int a, int b)
 void TaikinaProcessor::timerCallback()
 {
     if (prepared) syncFx (false);
+    if (job && job->done.load())   // taustatyö valmis: tulos käyttöön
+    {
+        job->th.join();
+        const auto ap = std::move (job->apply); job.reset();
+        jobMsg = ap ? ap() : juce::String(); jobVersion.fetch_add (1);
+    }
+    if (recState.load() == 3 && ! busy()) { if (recSeen) finishRecording(); else recSeen = true; }   // yksi kierros väliä: äänisäie ei enää kirjoita
+    // FILTER OFF + suotimen säätöön kosketaan (käsin tai automaatiolla) -> ON
+    if (auto now2 = filterNow(); now2 != filterSeen)
+    {
+        const bool first = filterSeen.empty();
+        filterSeen = std::move (now2);
+        if (! first && apvts.getRawParameterValue ("filterOn")->load() < 0.5f) setParam (apvts, "filterOn", 1.0f);
+    }
     // FLATTEN-säätimet: rakennetaan uudelleen, kun arvo on pysynyt 250 ms (vedettäessä ei joka liikkeellä)
     const auto o = flattenOpts();
     const bool changed = o.on != builtWith.on || (o.on && (std::abs (o.amount - builtWith.amount) > 1e-4 || std::abs (o.keepAttackMs - builtWith.keepAttackMs) > 0.01));
@@ -597,13 +794,17 @@ void TaikinaProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
         {
+            cancelJob();
             auto tree = juce::ValueTree::fromXml (*xml);
             const auto data64 = tree.getProperty ("sampleData", "").toString(), name = tree.getProperty ("sampleName", "edited").toString();
             const double root = (double) tree.getProperty ("sampleRootHz", -1.0);
             const juce::File path (tree.getProperty ("samplePath", "").toString());
             struct { juce::String path, name, data; double root; } sampleB { tree.getProperty ("sampleBPath", "").toString(), tree.getProperty ("sampleBName", "B").toString(), tree.getProperty ("sampleBData", "").toString(), (double) tree.getProperty ("sampleBRootHz", -1.0) };
             tree = tree.createCopy(); for (auto* id : kSampleProps) tree.removeProperty (id, nullptr);
+            const bool oldState = ! tree.getChildWithProperty ("id", "filterOn").isValid();   // ennen v0.4.0: suodin oli aina päällä
             apvts.replaceState (tree);
+            if (oldState) if (auto* fp = apvts.getParameter ("filterOn")) fp->setValueNotifyingHost (1.0f);
+            filterSeen = filterNow();
             readExtras (tree);
             juce::String bError;
             for (auto* id : kSampleProps) apvts.state.removeProperty (id, nullptr);   // iso data ei jää kummittelemaan säätöihin

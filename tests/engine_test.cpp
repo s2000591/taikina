@@ -535,6 +535,45 @@ int main()
             for (auto op : { tk::edit::Spec::gate, tk::edit::Spec::blur }) { L = z; R = z; tk::edit::spectralEdit (L, R, op); bool fin = true; for (auto v : L) fin &= std::isfinite (v); check (fin && L.size() == z.size() && pk (L) > 0.1 && pk (L) < 1.2, op == tk::edit::Spec::gate ? "SPECTRAL GATE" : "SPECTRAL BLUR"); }
         }
     }
+    // ===================== v0.4.0
+    {
+        auto sine = [&] (double hz, double sec, double am = 0.5) { std::vector<float> x ((size_t) (sec * fs)); for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (am * std::sin (2 * tk::kPi * hz * (double) i / fs)); return x; };
+        auto eng = std::make_unique<tk::Engine>(); auto& e = *eng; e.prepare (fs);
+        tk::Params b; b.cutoff = 18000; b.velAmp = 0; b.autoRoot = false; b.root = 57;
+        auto both = [&] (const tk::Params& q, int note, double sec, std::vector<float>& R) { e.allNotesOff (true); e.setParams (q); std::vector<float> L ((size_t) (sec * fs)); R.assign (L.size(), 0.0f); e.noteOn (note, 1.0f); for (size_t i = 0; i + 64 <= L.size(); i += 64) e.render (L.data() + i, R.data() + i, 64); return L; };
+        std::vector<float> R;
+        {   // yli 60 s:n sample: spektrimoottorit löytävät lopunkin (oli: 60 s:n kohta jäi soimaan)
+            std::vector<float> x ((size_t) (90 * fs)); for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (0.5 * std::sin (2 * tk::kPi * (i < 60 * fs ? 220.0 : 880.0) * (double) i / fs));
+            auto t = tk::build (x, x, 1, fs, "long", off, 220.0); e.setSample (t.get()); bool ok = true; std::string info;
+            for (int m : { (int) tk::emFreeze, (int) tk::emResynth, (int) tk::emMorph }) { auto q = b; q.mode = m; q.speed = 0; q.start = 0.85f; q.blur = 0; auto y = both (q, 57, 1.0, R); const double lo = band_ (y, 220, 0.4, fs), hi = band_ (y, 880, 0.4, fs); ok &= hi > 0.3 && lo < 0.02; info += " " + std::to_string (hi).substr (0, 5); }
+            check (ok && t->spec->hop == 2 * tk::kSpecHop && t->spec->frames < 5000, "90 s:n sample, kohta 76 s: FREEZE / RESYNTH / MORPH soittavat 880 Hz:" + info);
+        }
+        {   // stereo säilyy FREEZEssä ja MORPHissa: vasemmalla 220 Hz, oikealla 660 Hz
+            const auto l = sine (220, 2), r = sine (660, 2); auto t = tk::build (l, r, 2, fs, "st", off, 0.0); auto mono = tk::build (l, l, 1, fs, "m", off, 0.0); e.setSample (t.get());
+            auto q = b; q.root = 60; q.mode = tk::emFreeze; q.speed = 0; q.scan = 0.5f; q.blur = 0; auto L = both (q, 60, 1.0, R);
+            const double ll = band_ (L, 220, 0.4, fs), lr = band_ (L, 660, 0.4, fs), rl = band_ (R, 220, 0.4, fs), rr = band_ (R, 660, 0.4, fs);
+            check (ll > 0.35 && ll < 0.65 && rr > 0.35 && rr < 0.65 && lr < 0.03 && rl < 0.03, "FREEZE stereo: vasen 220 Hz " + std::to_string (ll) + " (660: " + std::to_string (lr) + "), oikea 660 Hz " + std::to_string (rr) + " (220: " + std::to_string (rl) + ")");
+            e.setSampleB (mono.get()); q.mode = tk::emMorph; q.morph = 1; L = both (q, 60, 1.0, R);
+            check (std::abs (band_ (L, 220, 0.4, fs) - band_ (R, 220, 0.4, fs)) < 0.03 && band_ (L, 220, 0.4, fs) > 0.3, "MORPH 100 % mono-B:hen: keskellä");
+            e.setSample (mono.get()); e.setSampleB (nullptr); q.mode = tk::emFreeze; q.filterOn = false; L = both (q, 60, 1.0, R); double d = 0; for (size_t i = 0; i < L.size(); ++i) d = std::max (d, (double) std::abs (L[i] - R[i]));
+            check (d < 1e-5 && band_ (L, 220, 0.4, fs) > 0.4, "FREEZE mono-samplella: kanavien ero " + std::to_string (d) + ", taso " + std::to_string (band_ (L, 220, 0.4, fs)));
+        }
+        {   // FILTER OFF: ääni läpi sellaisenaan (oletus-Moog 18 kHz:ssä vaimensi 8 kHz:ää lähes 4 dB)
+            const auto x = sine (8000, 1); auto t = tk::build (x, x, 1, fs, "hf", off, 0.0); e.setSample (t.get()); auto q = b; q.root = 60;
+            const double on = band_ (both (q, 60, 0.9, R), 8000, 0.3, fs); q.filterOn = false; const double offv = band_ (both (q, 60, 0.9, R), 8000, 0.3, fs);
+            check (std::abs (offv - 0.5) < 0.01 && on < 0.9 * offv, "FILTER OFF: 8 kHz " + std::to_string (offv) + " / 0,5 (ON: " + std::to_string (on) + ")");
+        }
+        {   // FB FILTER: kierros tummuu
+            std::vector<float> z ((size_t) (0.5 * fs)); uint32_t rs = 9; for (auto& v : z) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; v = (float) ((rs >> 8) / 16777216.0 - 0.5); }
+            auto t = tk::build (z, z, 1, fs, "n", off, 0.0); e.setSample (t.get()); auto q = b; q.root = 60; q.mode = tk::emGrain; q.grFb = 0.9f; q.grDensity = 40; q.grSize = 0.1f; q.cutoff = 700; q.fkey = 0;
+            auto hf = [&] (const std::vector<float>& y, double t0) { double e2 = 0; double x1 = 0; for (int i = (int) (t0 * fs); i < (int) ((t0 + 0.5) * fs); ++i) { const double h = y[(size_t) i] - x1; x1 = y[(size_t) i]; e2 += h * h; } return std::sqrt (e2 / (0.5 * fs)); };
+            auto y1 = both (q, 60, 5.0, R); q.fbFilter = true; auto y2 = both (q, 60, 5.0, R); double pk = 0; for (auto v : y2) pk = std::max (pk, (double) std::abs (v));
+            const double c1 = centroid (y1, 4.0), c2 = centroid (y2, 4.0); check (c2 < 0.75 * c1 && hf (y2, 4.0) > 1e-5 && pk < 1.6, "FB FILTER: painopiste 4 s:n kohdalla " + std::to_string (c1) + " -> " + std::to_string (c2) + " Hz" + ", huippu " + std::to_string (pk));
+            // suotimen oma vaimennus (SEM noin -10 dB) ei saa tappaa kierrosta
+            q.filterType = kh::Suodin::tSem; q.cutoff = 900; q.reso = 0.75f; auto y3 = both (q, 60, 6.0, R); double e5 = 0; for (int i = (int) (5 * fs); i < (int) (6 * fs); ++i) e5 += y3[(size_t) i] * y3[(size_t) i];
+            check (std::sqrt (e5 / fs) > 0.01, "FB FILTER + SEM-resonanssi: soi yhä 5 s:n kohdalla (" + std::to_string (std::sqrt (e5 / fs)) + ")");
+        }
+    }
     {   // jokainen kirjaston suodintyyppi moottorin läpi: soi, pysyy äärellisenä ja rajoissa (v0.3.1: Kuikka LP)
         tk::FlattenOpts fo; auto v = violinish (44100.0, 2.0, fo);
         bool all = true; std::string bad; double kuikka = 0;

@@ -6,6 +6,30 @@ rakenna vokaalista urkuja. Ei ole tarkoitettu isojen monisamplepakettien soittam
 Signaalitie: **SAMPLE → MOOTTORI → SUODIN → VCA → efektit**. Johdotus on kiinteä, mutta jokaisen osan tyypin
 voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
+## Uutta (v0.4.0)
+
+- **FILTER ON / OFF.** Suodin oli raskain osa koko pluginia (16 äänellä moninkertainen kuorma moottoriin verrattuna), eikä
+  sitä voinut ohittaa. Uudessa instanssissa OFF; kytkeytyy itsestään päälle, kun suotimen säätöön kosketaan (myös
+  automaatiolla). Vanhat projektit avautuvat suodin päällä. Huom: oletus-Moog 18 kHz:ssä vaimensi 8 kHz:ää noin 4 dB,
+  joten OFF soi kirkkaammin.
+- **FB FILTER** (GRAIN): takaisinkytkennän kierros kulkee suotimen läpi: pilvi tummuu tai jää soimaan resonanssilla.
+- **REC**: äänitys Taikinan sisääntulosta suoraan sampleksi (alkaa ensimmäisestä äänestä, enintään 60 s). Plugin sai tätä
+  varten stereosisääntulon; isännässä ääni pitää reitittää siihen. Standalone käyttää äänilaitteen sisääntuloa.
+- **EXPORT SLICES + GROOVE MIDI** (EDIT): palat numeroituina WAVeina omaan kansioonsa (Musiikki/Taikina/<nimi> slices NN)
+  ja iskujen ajoitus MIDI-tiedostona isännän tempossa.
+- **MUTATE** (PRESETS): muuntelee soiton säätöjä vähän tai paljon; UNDO palauttaa. Presetteihin on kytketty makrot
+  (nimen lopussa [M1 ..., M2 ...]).
+- **FREEZE ja MORPH ovat stereoita** (kanavien voimakkuuserot säilyvät, vaiheet yhteiset). MORPHissa sample B näkyy
+  ääriviivana aaltomuodon päällä.
+- EDIT-toiminnot ja RESAMPLE lasketaan taustalla: ikkuna ei jäädy, tilarivi kertoo kun valmista.
+
+**Korjattu**
+- FREEZE, RESYNTH, MORPH ja KEEP FORMANT tunsivat samplesta vain ensimmäiset 60 s, ja STRETCH MELODIC 120 s. Nyt koko sample
+  (yli 60 s:n samplessa spektrikehyksiä on harvemmassa, muisti pysyy samana).
+- Tiheä GRAIN kevyemmäksi (ikkunan kosini rekursiolla): 200 raetta/s x 300 ms, 16 ääntä: noin 30 % vähemmän kuormaa.
+
+**Tiedossa:** KEEP FORMANT laskee jokaiselle rakeelle FFT:n kerralla, joten monen äänen sointu voi aiheuttaa kuormapiikin.
+VCS3-, Polivoks- ja MS-20-suotimet ovat hyvin raskaita 16 äänellä.
 ## Uutta (v0.3.1)
 
 - Suodinlistan loppuun **Kuikka LP** (kirjaston uusi suodin): alipäästö, jonka resonanssi on kaksi huippua kvintin päässä
@@ -104,4 +128,4 @@ Windows-julkaisu tehdään GitHub Actionsilla (nosta versio CMakeLists.txt:ssä)
     cmake -B build-test -DTK_BUILD_TESTS=ON && cmake --build build-test && build-test/engine_test
 
 Testit ja kuvakaappaukset JUCEn kanssa: `-DTK_BUILD_SHOT=ON`, sitten `UiShot .` (tekee ui.png, ui_neon.png, ui_resynth.png,
-ui_mod.png, ui_env1.png, ui_fx.png, ui_c64.png, ui_stretch.png, ui_pattern.png, ui_warp.png, ui_morph.png, ui_grain.png ja ui_cyclic.png).
+ui_mod.png, ui_env1.png, ui_fx.png, ui_c64.png, ui_stretch.png, ui_pattern.png, ui_warp.png, ui_morph.png, ui_grain.png, ui_filter.png ja ui_cyclic.png).

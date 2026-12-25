@@ -4,6 +4,8 @@
 #include <atomic>
 #include <array>
 #include <deque>
+#include <functional>
+#include <thread>
 #include <memory>
 #include <vector>
 #include "Engine.h"
@@ -47,8 +49,20 @@ public:
     // EDIT: muokkaukset alkuperäiseen dataan, palauttavat tilarivin tekstin. UNDO palauttaa samplen ja kaikki säädöt.
     enum EditOp { edCrop = 0, edTrim, edNormalize, edFade, edReverse, edSeamless, edExtreme4, edExtreme8, edExtreme16,
                   edKeepTone, edKeepHits, edGate, edBlur };
-    juce::String edit (EditOp op);
-    juce::String resample (double holdSec, bool withFx);  // soittaa juurisävelen kaikkine säätöineen uudeksi sampleksi ja nollaa säädöt
+    // async = true: raskas työ tehdään taustasäikeessä, ikkuna ei jäädy. Paluuarvo on silloin "WORKING ...", ja valmis viesti
+    // tulee jobMsg:ään (jobVersion kasvaa). async = false: valmis heti (testit).
+    juce::String edit (EditOp op, bool async = false);
+    juce::String resample (double holdSec, bool withFx, bool async = false);
+    bool busy() const { return job != nullptr; }
+    void pollNow() { timerCallback(); }                  // ajastimen kierros heti (testit)
+    std::atomic<int> jobVersion { 0 }; juce::String jobMsg;
+    juce::String exportSlices();                         // palat numeroituina WAVeina + iskujen ajoitus MIDI-tiedostona (Pumin kitiksi)
+    juce::String mutate (float amount);                  // muuntelee soiton säätöjä satunnaisesti (UNDO palauttaa)
+    // äänitys sisääntulosta: REC virittää, äänitys alkaa signaalista, STOP tai 60 s lopettaa ja tekee siitä samplen
+    juce::String toggleRecord();
+    std::atomic<int> recState { 0 };                     // 0 = ei, 1 = odottaa signaalia, 2 = äänittää, 3 = valmis (ajastin hakee)
+    std::atomic<int> recLen { 0 };
+    double recSeconds() const { return recLen.load() / recRate; }  // soittaa juurisävelen kaikkine säätöineen uudeksi sampleksi ja nollaa säädöt
     juce::String undo();
     // sample B (MORPH)
     struct Raw { std::vector<float> L, R; int ch = 1; double rate = 48000.0, rootHz = -1.0; juce::String name; bool edited = false; juce::File path; };
@@ -119,6 +133,19 @@ private:
     bool unpack (const juce::String& data, Raw& out);
     void writeExtras (juce::ValueTree& t) const;         // kuviot ja merkit tilaan / tilasta
     void readExtras (const juce::ValueTree& t);
+    // taustatyö
+    using Apply = std::function<juce::String()>;                                    // viestisäikeessä, palauttaa tilarivin tekstin
+    using Work = std::function<Apply (const std::atomic<bool>& cancel)>;            // taustasäikeessä
+    struct Job { std::thread th; std::atomic<bool> done { false }, cancel { false }; Apply apply; };
+    std::unique_ptr<Job> job;
+    juce::String runJob (const juce::String& name, Work w, bool async);
+    void cancelJob();
+    struct Built { std::vector<float> L, R; int ch = 1; double rate = 48000.0; juce::String name; std::shared_ptr<tk::Sample> built; tk::FlattenOpts fo; };
+    void adopt (Built& b, bool isEdited);
+    std::vector<float> recL, recR; double recRate = 48000.0; int recCount = 0; bool recSeen = false;
+    void finishRecording();
+    std::vector<float> filterSeen;                       // FILTER kytkeytyy päälle, kun suotimen säätö muuttuu
+    std::vector<float> filterNow() const;
     void pushUndo();
     void setOriginal (std::vector<float> L, std::vector<float> R, int ch, double rate, double rootHz, const juce::String& name, bool isEdited);
     const juce::String& embeddedAudio() const;

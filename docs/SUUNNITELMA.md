@@ -43,6 +43,17 @@ FEEDBACK-rakeet, MORPH, WARP, SLICE PATTERN, spektrimuokkaus, C64-lisät (DELTA,
 Samalla moottori käytiin läpi; korjaukset ovat READMEssä. Rajoituksia: FIT olettaa 4/4-tahdin; FREEZE ja MORPH ovat monoja ja
 niissä on 2048 näytteen viive; KEEP HITSin ajoitus ei ole tarkka, jos WARP-merkki osuu iskujen väliin.
 
+## v0.4.0 (22.12.2026): "uusin silmin" -kierros
+Mitattu (testikone, 16 ääntä, 128 näytteen lohkot, osuus yhdestä ytimestä): CLASSIC ilman suodinta 3 %, Moog 32-36 %,
+IR3109 66-72 %, VCS3 ja Polivoks yli 100 %. Siksi FILTER ON / OFF. Automaattista ohitusta "suodin täysin auki" ei tehty:
+suotimet eivät ole auki-asennossakaan läpinäkyviä (Moog -3,8 dB / 8 kHz, SEM -10 dB koko kaistalla), joten ohitus muuttaisi
+sointia kesken soiton.
+Tehty: FILTER ON / OFF, FB FILTER, REC, EXPORT SLICES + GROOVE MIDI, MUTATE, makrot presetteihin, stereo FREEZE / MORPH,
+B:n ääriviiva, taustatyöt, 60 s:n rajan korjaus.
+Tekemättä: KEEP FORMANTin kuormapiikit (FFT pitäisi jakaa usealle lohkolle); C64Digi.h:n vienti Sid-pluginin DIGI-kanavaksi
+(odottaa Sidin 0.4.0:aa, jossa rekisterien kirjoitustahti tihennetään).
+
 ## Ideoita seuraavaksi (Clauden ehdotuksia, käyttäjä ei ole valinnut)
-1. FREEZE ja MORPH stereoksi. 2. MORPHille transientit erikseen (terävät iskut). 3. Kuviolle askelkohtainen sävel ja
-todennäköisyys. 4. Omat presetit levylle. 5. LFO-tyypeiksi Logiikkakohina ja Trancegaten kuviot.
+1. Kuviolle askelkohtainen sävel ja todennäköisyys. 2. Omat presetit levylle. 3. LFO-tyypeiksi Logiikkakohina ja
+Trancegaten kuviot. 4. MORPHille iskut erikseen (terävät transientit). 5. Suodin kerran per ääni monolle samplelle
+(puolittaisi suotimen kuorman). 6. KEEP FORMANTin FFT jaettuna usealle lohkolle.

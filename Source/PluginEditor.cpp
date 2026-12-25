@@ -192,6 +192,25 @@ void WaveView::paint (juce::Graphics& g)
         const float h = std::max (0.5f, m * sc * hh);
         g.fillRect (juce::Rectangle<float> (pr.getX() + (float) x, cy - h, 1.0f, 2.0f * h));
     }
+    // MORPH: sample B ääriviivana alueella S - E (B luetaan samasta suhteellisesta kohdasta)
+    if (const auto B = proc.currentSampleB(); B != nullptr && juce::roundToInt (get ("mode")) == tk::emMorph && B->overview.size() == 1024)
+    {
+        const float x0 = pr.getX() + pr.getWidth() * std::min (st, en), wB = pr.getWidth() * std::abs (en - st), scB = B->peak > 1e-6f ? 1.0f / B->peak : 1.0f;
+        juce::Path up, dn;
+        const int n = std::max (2, (int) wB / 2);
+        for (int i = 0; i < n; ++i)
+        {
+            const int i0 = i * 1024 / n, i1 = std::max (i0 + 1, (i + 1) * 1024 / n);
+            float m = 0; for (int k = i0; k < i1 && k < 1024; ++k) m = std::max (m, B->overview[(size_t) k]);
+            const float x = x0 + wB * (float) i / (float) (n - 1), h = m * scB * hh;
+            if (i == 0) { up.startNewSubPath (x, cy - h); dn.startNewSubPath (x, cy + h); } else { up.lineTo (x, cy - h); dn.lineTo (x, cy + h); }
+        }
+        const auto col = p.colored ? p.acc[2] : p.mid.brighter (0.5f);
+        g.setColour (p.bg.withAlpha (0.7f)); g.strokePath (up, juce::PathStrokeType (3.0f)); g.strokePath (dn, juce::PathStrokeType (3.0f));
+        g.setColour (col); g.strokePath (up, juce::PathStrokeType (1.4f)); g.strokePath (dn, juce::PathStrokeType (1.4f));
+        g.setFont (mono (11.0f, true)); const auto tag = juce::Rectangle<float> (x0 + 4.0f, pr.getY() + 3.0f, 16.0f, 13.0f);
+        g.setColour (p.bg.withAlpha (0.85f)); g.fillRect (tag); g.setColour (col); g.drawText ("B", tag, juce::Justification::centred, false);
+    }
     if (nSl > 0)
     {
         const int k0 = juce::roundToInt (get ("sliceKey"));
@@ -558,7 +577,8 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
                     r->page = c.page;
                     static const juce::StringArray fresh { "mode", "stAlgo", "stWindow", "stHits", "cyLen", "cyFade", "cyKey", "digiRate", "digiBits", "digiChip", "digiClock", "digiCrunch", "digiBad", "digiHiss",
                                                            "sliceMode", "sliceSens", "sliceGrid", "sliceKey", "slicePlay", "sliceRnd",
-                                                           "seqOn", "seqRate", "seqSteps", "fit", "warpOn", "stForm", "grFb", "grFbPitch", "morph", "morphType", "digiTone" };   // v0.3.0   // v0.2.0: NEW, kunnes kehittäjä antaa luvan poistaa
+                                                           "seqOn", "seqRate", "seqSteps", "fit", "warpOn", "stForm", "grFb", "grFbPitch", "morph", "morphType", "digiTone",
+                                                           "filterOn", "grFbFilt" };   // v0.4.0   // v0.2.0: NEW, kunnes kehittäjä antaa luvan poistaa
                     r->fresh = fresh.contains (d.id);
                     r->setBounds (c.x, y, c.w, rowH - 2);
                     addChildComponent (*r);
@@ -615,6 +635,9 @@ TaikinaEditor::TaikinaEditor (TaikinaProcessor& p) : AudioProcessorEditor (&p), 
     editBtn.setTooltip (juce::String::fromUTF8 ("Samplen muokkaus: rajaus, hiljaisuuden poisto, normalisointi, häivytys, kääntö, saumaton looppi, äärivenytys, RESAMPLE (nykyinen ääni uudeksi sampleksi) ja WAV-vienti. Muokattu sample tallentuu projektin mukana, alkuperäinen tiedosto ei muutu."));
     undoBtn.setTooltip (juce::String::fromUTF8 ("Kumoaa viimeisen EDIT-toiminnon: sample ja säädöt palaavat sitä edeltäneeseen tilaan (8 askelta)."));
     addChildComponent (bBtn);
+    addAndMakeVisible (recBtn);
+    recBtn.setTooltip (juce::String::fromUTF8 ("Äänittää Taikinan sisääntulosta uuden samplen: REC virittää, äänitys alkaa ensimmäisestä äänestä ja loppuu STOPista tai 60 sekunnin jälkeen. Isännässä ääni pitää reitittää Taikinan sisääntuloon. UNDO palauttaa entisen samplen."));
+    recBtn.onClick = [this] { const auto m = proc.toggleRecord(); if (m.isNotEmpty()) status (m); };
     presetBtn.setTooltip (juce::String::fromUTF8 ("Valmiit lähtökohdat: vaihtaa säädöt, ei samplea eikä sen alue- ja looppikohtia. UNDO palauttaa entiset säädöt."));
     presetBtn.onClick = [this] { showPresetMenu(); };
     bBtn.setTooltip (juce::String::fromUTF8 ("MORPHin toinen sample. Myös EDIT-valikosta: nykyinen sample B:ksi ja A:n ja B:n vaihto."));
@@ -672,7 +695,7 @@ void TaikinaEditor::layoutEngine()
     static const std::vector<std::vector<const char*>> show = {
         {},                                                                                          // CLASSIC
         { "stAlgo", "scan", "speed", "fit", "warpOn", "formant", "stForm", "stWindow", "stHits" },                              // STRETCH
-        { "scan", "speed", "fit", "warpOn", "grSize", "grDensity", "grSpray", "grPitchRnd", "grPanRnd", "grReverse", "grFb", "grFbPitch" },  // GRAIN
+        { "scan", "speed", "fit", "warpOn", "grSize", "grDensity", "grSpray", "grPitchRnd", "grPanRnd", "grReverse", "grFb", "grFbPitch", "grFbFilt" },  // GRAIN
         { "scan", "speed", "fit", "warpOn", "blur", "shimmer" },                                                      // FREEZE
         { "scan", "speed", "fit", "warpOn", "rsPartials", "rsWave", "rsGlide", "blur", "rsStretch", "rsSlice" },      // RESYNTH
         { "digiRate", "digiBits", "digiChip", "digiClock", "digiCrunch", "digiTone", "digiBad", "digiHiss" },    // C64 DIGI
@@ -744,12 +767,13 @@ void TaikinaEditor::resized()
     themeBtn.setBounds (kW - 12 - 70, 14, 70, 24);
     loopBtn.setBounds (themeBtn.getX() - 8 - 96, 14, 96, 24);
     loadBtn.setBounds (loopBtn.getX() - 8 - 64, 14, 64, 24);
-    mainBtn.setBounds (500, 14, 66, 24);
-    modBtn.setBounds (572, 14, 66, 24);
-    fxBtn.setBounds (644, 14, 66, 24);
+    mainBtn.setBounds (440, 14, 62, 24);
+    modBtn.setBounds (508, 14, 62, 24);
+    fxBtn.setBounds (576, 14, 62, 24);
     undoBtn.setBounds (loadBtn.getX() - 8 - 64, 14, 64, 24);
     editBtn.setBounds (undoBtn.getX() - 8 - 64, 14, 64, 24);
     presetBtn.setBounds (editBtn.getX() - 8 - 78, 14, 78, 24);
+    recBtn.setBounds (presetBtn.getX() - 8 - 68, 14, 68, 24);
     bBtn.setBounds (418 + 126, 262 + 24 + 8 * 20 + 8, 66, 22);
 }
 
@@ -770,7 +794,7 @@ void TaikinaEditor::paint (juce::Graphics& g)
     }
     g.setFont (tkui::mono (12.0f)); g.setColour (p.mid);
     g.drawText ("CREATIVE SAMPLER  v" TK_VERSION, 240, 20, 260, 20, juce::Justification::centredLeft);
-    for (auto* b : { &presetBtn, &editBtn, &undoBtn })   // NEW-merkki napin yläreunaan
+    for (auto* b : { &recBtn, &presetBtn, &editBtn, &undoBtn })   // NEW-merkki napin yläreunaan
         kh::ui::newBadge (g, p, juce::Rectangle<float> ((float) b->getRight() - 26.0f, (float) b->getY() - 11.0f, 26.0f, 9.0f), tkui::mono (8.5f, true), false);
     // osiot
     for (const auto& s : sections)
@@ -904,9 +928,22 @@ void TaikinaEditor::timerCallback()
             else if (id == "sliceKey" || id == "slicePlay" || id == "sliceRnd") dim = m == tk::slOff;
             else if (id == "formant") dim = poly && rv ("stForm") < 0.5f;
             else if (id == "stWindow" || id == "stHits") dim = ! poly;
-            else if (id == "keytrack" || id == "fkey") dim = m != tk::slOff;
+            else if (id == "keytrack") dim = m != tk::slOff;
+            else if (id == "fkey") dim = m != tk::slOff || rv ("filterOn") < 0.5f;
+            else if (id == "grFbFilt") dim = rv ("filterOn") < 0.5f;
             else continue;
             if (dim != r->dimmed) { r->dimmed = dim; r->repaint(); }
+        }
+    }
+    if (const int jv = proc.jobVersion.load(); jv != seenJob) { seenJob = jv; if (proc.jobMsg.isNotEmpty()) status (proc.jobMsg); undoBtn.setEnabled (proc.canUndo()); }
+    {
+        const int rs = proc.recState.load(), key = rs * 1000 + (rs == 2 ? (int) (proc.recSeconds() * 2.0) : 0);
+        if (key != shownRec) { shownRec = key; recBtn.setButtonText (rs == 1 ? "WAIT" : rs == 2 ? "STOP " + juce::String ((int) proc.recSeconds()) : "REC"); }
+        const int fo = proc.apvts.getRawParameterValue ("filterOn")->load() > 0.5f ? 1 : 0;
+        if (fo != shownFilt)
+        {
+            shownFilt = fo;
+            for (auto& r : rows) if (juce::String (r->def.section) == "FILTER" && juce::String (r->def.id) != "filterOn" && juce::String (r->def.id) != "luonne" && juce::String (r->def.id) != "fkey") { r->dimmed = fo == 0; r->repaint(); }
         }
     }
     const int vo = proc.voicesLit.load();
@@ -914,7 +951,7 @@ void TaikinaEditor::timerCallback()
     // CHARACTER himmeänä, kun suodin ei käytä sitä
     const int ft = juce::roundToInt (proc.apvts.getRawParameterValue ("ftype")->load());
     for (auto& r : rows)
-        if (juce::String (r->def.id) == "luonne") { const bool d = ! kh::Suodin::usesLuonne (ft); if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
+        if (juce::String (r->def.id) == "luonne") { const bool d = ! kh::Suodin::usesLuonne (ft) || proc.apvts.getRawParameterValue ("filterOn")->load() < 0.5f; if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
         else if (juce::String (r->def.id) == "root") { const bool d = proc.apvts.getRawParameterValue ("autoRoot")->load() > 0.5f; if (d != r->dimmed) { r->dimmed = d; r->repaint(); } }
     layoutEngine();
     layoutDynamic();
@@ -952,6 +989,8 @@ void TaikinaEditor::filesDropped (const juce::StringArray& f, int, int)
 void TaikinaEditor::showPresetMenu()
 {
     juce::PopupMenu m; juce::String grp;
+    m.addSectionHeader ("MUTATE (random changes to the current sound)");
+    m.addItem (1001, "MUTATE A LITTLE"); m.addItem (1002, "MUTATE A LOT");
     const auto& ps = tk::presets();
     for (int i = 0; i < (int) ps.size(); ++i)
     {
@@ -962,7 +1001,7 @@ void TaikinaEditor::showPresetMenu()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetBtn), [sp] (int r)
     {
         if (sp == nullptr || r <= 0) return;
-        sp->status (sp->proc.applyPreset (r - 1)); sp->undoBtn.setEnabled (sp->proc.canUndo()); sp->wave.repaint();
+        sp->status (r == 1001 ? sp->proc.mutate (0.07f) : r == 1002 ? sp->proc.mutate (0.25f) : sp->proc.applyPreset (r - 1)); sp->undoBtn.setEnabled (sp->proc.canUndo()); sp->wave.repaint();
     });
 }
 void TaikinaEditor::chooseFileB()
@@ -996,7 +1035,7 @@ void TaikinaEditor::showEditMenu()
     m.addSectionHeader ("SAMPLE B (MORPH)");
     m.addItem (310, "LOAD B..."); m.addItem (311, "USE THIS SAMPLE AS B", has); m.addItem (312, "SWAP A AND B", has && proc.currentSampleB() != nullptr);
     m.addSectionHeader ("FILE");
-    m.addItem (300, "EXPORT WAV (next number)", has); m.addItem (301, "OPEN EXPORT FOLDER", proc.exportDir().isDirectory());
+    m.addItem (300, "EXPORT WAV (next number)", has); m.addItem (302, "EXPORT SLICES + GROOVE MIDI (kit folder)", has); m.addItem (301, "OPEN EXPORT FOLDER", proc.exportDir().isDirectory());
     juce::Component::SafePointer<TaikinaEditor> sp (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editBtn), [sp] (int r)
     {
@@ -1004,9 +1043,9 @@ void TaikinaEditor::showEditMenu()
         auto& p = sp->proc;
         if (r == 301) { p.exportDir().revealToUser(); return; }
         if (r == 310) { sp->chooseFileB(); return; }
-        juce::MouseCursor::showWaitCursor();
-        const auto msg = r == 311 ? p.copyToB() : r == 312 ? p.swapAB() : r == 300 ? p.exportWav() : r > 200 ? p.resample (r - 200, false) : r > 100 ? p.resample (r - 100, true) : p.edit ((P::EditOp) (r - 1));
-        juce::MouseCursor::hideWaitCursor();
+        // raskaat työt taustalle: ikkuna ei jäädy, valmis viesti tulee ajastimen kautta
+        const auto msg = r == 311 ? p.copyToB() : r == 312 ? p.swapAB() : r == 300 ? p.exportWav() : r == 302 ? p.exportSlices()
+                       : r > 200 ? p.resample (r - 200, false, true) : r > 100 ? p.resample (r - 100, true, true) : p.edit ((P::EditOp) (r - 1), true);
         sp->status (msg);
     });
 }

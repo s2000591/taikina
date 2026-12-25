@@ -3,6 +3,7 @@
 // ja lopputulos rakennetaan uudelleen (Sample.h build). Kaikki huiput pysyvät alle 1:n, jos ne olivat sitä ennenkin.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <vector>
@@ -65,7 +66,7 @@ inline void seamless (Buf& L, Buf& R, double part = 0.25)
 //   gate                 jokainen taajuus omana porttinaan: kohinapohja ja kaikuhäntä pois
 //   blur                 voimakkuudet pehmenevät ajassa ja vaiheet sekoittuvat: sumea, unenomainen
 enum class Spec { keepTone, keepHits, gate, blur };
-inline void spectralEdit (Buf& L, Buf& R, Spec op, uint32_t seed = 1)
+inline void spectralEdit (Buf& L, Buf& R, Spec op, uint32_t seed = 1, const std::atomic<bool>* cancel = nullptr)
 {
     const int n = (int) L.size(), N = 2048, H = 512, B = N / 2 + 1; if (n < N) return;
     const int F = (n + N) / H + 1;
@@ -86,6 +87,7 @@ inline void spectralEdit (Buf& L, Buf& R, Spec op, uint32_t seed = 1)
         constexpr int K = 17; std::array<float, K> h, v;
         for (int f = 0; f < F; ++f) for (int b = 0; b < B; ++b)
         {
+            if (b == 0 && cancel != nullptr && cancel->load()) return;   // ikkuna suljettiin kesken
             for (int k = 0; k < K; ++k) { h[(size_t) k] = at (f + k - K / 2, b); v[(size_t) k] = at (f, b + k - K / 2); }
             std::nth_element (h.begin(), h.begin() + K / 2, h.end()); std::nth_element (v.begin(), v.begin() + K / 2, v.end());
             const float a = h[K / 2] * h[K / 2], c = v[K / 2] * v[K / 2], t = (op == Spec::keepTone ? a : c) / (a + c + 1e-20f);
@@ -142,7 +144,7 @@ inline void spectralEdit (Buf& L, Buf& R, Spec op, uint32_t seed = 1)
 }
 // Äärivenytys (Paulstretchin idea: isot ikkunat, voimakkuudet säilyvät, vaiheet satunnaisia -> tasainen ambient-matto).
 // Kanavilla omat vaiheet: mono levenee stereoksi. Taso palautetaan alkuperäisen RMS:ään.
-inline void extreme (Buf& L, Buf& R, double rate, double factor, uint32_t seed = 1, double maxSec = 180.0)
+inline void extreme (Buf& L, Buf& R, double rate, double factor, uint32_t seed = 1, double maxSec = 180.0, const std::atomic<bool>* cancel = nullptr)
 {
     const int n = (int) L.size(); if (n < 256) return;
     const int N = rate > 60000.0 ? 32768 : 16384, H = N / 4;
@@ -157,6 +159,7 @@ inline void extreme (Buf& L, Buf& R, double rate, double factor, uint32_t seed =
         Buf out ((size_t) (outLen + N), 0.0f);
         for (int o = 0; o < outLen + N / 2; o += H)
         {
+            if (cancel != nullptr && cancel->load()) return;
             const int c = (int) ((double) o / factor);   // ikkunan keskikohta lähteessä
             for (int i = 0; i < N; ++i) { const int j = c - N / 2 + i; f[(size_t) i] = { j >= 0 && j < n ? (*b)[(size_t) j] * win[(size_t) i] : 0.0f, 0.0f }; }
             fft (f.data(), N, false);
