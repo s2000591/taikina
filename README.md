@@ -30,6 +30,13 @@ voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
 **Tiedossa:** KEEP FORMANT laskee jokaiselle rakeelle FFT:n kerralla, joten monen äänen sointu voi aiheuttaa kuormapiikin.
 VCS3-, Polivoks- ja MS-20-suotimet ovat hyvin raskaita 16 äänellä.
+## Uutta (v0.3.1)
+
+- Suodinlistan loppuun **Kuikka LP** (kirjaston uusi suodin): alipäästö, jonka resonanssi on kaksi huippua kvintin päässä
+  toisistaan. **CHARACTER** on Varjo, joka tuo ohueen ääneen matalan pohjan. Varjo kuuluu, kun rajataajuus on kolme kertaa
+  soivan sävelen taajuus: KEY 100 % ja CUTOFF noin 785 Hz, kun sample soi omassa sävelessään C4:llä.
+  Tarkemmin: kirjaston `docs/kuikka.md`.
+- Vanhat suotimet, niiden tasot ja tallennetut projektit ennallaan.
 
 ## Uutta (v0.3.0)
 
@@ -87,7 +94,7 @@ VCS3-, Polivoks- ja MS-20-suotimet ovat hyvin raskaita 16 äänellä.
   (sävelkorkeisella samplella kokonaiset värähtelyjaksot)
 - **FLATTEN** (valinnainen): samplen oman voimakkuusverhon poisto, AMOUNT ja KEEP ATTACK
 
-**Suodin**: kaikki kirjaston suotimet (Suotimet.h, mm. Moog, MS-20, MRG LPF/a, SEM, Z-plane)
+**Suodin**: kaikki kirjaston suotimet (Suotimet.h, mm. Moog, MS-20, MRG LPF/a, SEM, Z-plane, Kuikka LP)
 
 **Modulaatio** (MOD-sivu)
 - **ENV 1-3**: ADSR (LOOP), **BOUNCE** (Kaikuverho: isku ja kiihtyvät kaiut), **CHAIN** (Ketjuverho). ENV 1 = VCA,

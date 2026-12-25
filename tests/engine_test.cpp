@@ -574,6 +574,20 @@ int main()
             check (std::sqrt (e5 / fs) > 0.01, "FB FILTER + SEM-resonanssi: soi yhä 5 s:n kohdalla (" + std::to_string (std::sqrt (e5 / fs)) + ")");
         }
     }
+    {   // jokainen kirjaston suodintyyppi moottorin läpi: soi, pysyy äärellisenä ja rajoissa (v0.3.1: Kuikka LP)
+        tk::FlattenOpts fo; auto v = violinish (44100.0, 2.0, fo);
+        bool all = true; std::string bad; double kuikka = 0;
+        for (int t = 0; t < kh::Suodin::tCount; ++t)
+        {
+            tk::Engine e; e.prepare (fs); e.setSample (v.get());
+            tk::Params p; p.filterType = t; p.cutoff = 900.0f; p.reso = 0.8f; p.drive = 0.3f; p.luonne = 1.0f; p.fkey = 1.0f; e.setParams (p);
+            const auto y = play (e, 57, 1.0, fs, 0.7);
+            double pk = 0; bool fin = true; for (float s : y) { fin = fin && std::isfinite (s); pk = std::max (pk, (double) std::abs (s)); }
+            if (! fin || pk < 0.003 || pk > 4.0) { all = false; bad += std::string (" ") + kh::Suodin::name (t) + "(" + std::to_string (pk) + ")"; }
+            if (t == kh::Suodin::tKuikka) kuikka = pk;
+        }
+        check (all && std::string (kh::Suodin::name (kh::Suodin::tCount - 1)) == "Kuikka LP", "suotimet (" + std::to_string ((int) kh::Suodin::tCount) + "): soivat ja pysyvät rajoissa, Kuikka LP huippu " + std::to_string (kuikka) + bad);
+    }
     std::printf ("%d virhettä\n", fails);
     return fails;
 }
