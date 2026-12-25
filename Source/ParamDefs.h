@@ -262,7 +262,7 @@ inline const std::vector<Def>& defs()
         { "reso", "FILTER", "RESO", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.reso = v; }, "Resonanssi." },
         { "drive", "FILTER", "DRIVE", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.drive = v; }, "Suotimen yliohjaus." },
         { "luonne", "FILTER", "CHARACTER", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.luonne = v; },
-          "Luonne: SEM = LP-lovi-HP, Z-plane = morph, Villapaita = acid, Avaruusradio = mutina. Muilla tyypeillä ei vaikutusta." },
+          "Luonne: SEM = LP-lovi-HP, Z-plane = morph, Villapaita = acid, Avaruusradio = mutina, Kuikka = Varjo (matala pohja, kun CUTOFF on 3 x sävel). Muilla tyypeillä ei vaikutusta." },
         { "fkey", "FILTER", "KEY", 0, 1, 0.5f, 0, fmPct, nullptr, [] (Params& p, float v) { p.fkey = v; }, "Rajataajuus seuraa kosketinta (100 % = kromaattisesti, C4 keskellä)." },
         { "fenv", "FILTER", "ENV 2", -1, 1, 0, 0, fmBi, nullptr, [] (Params& p, float v) { p.fenv = v; }, "ENV 2:n vaikutus rajataajuuteen (±10 oktaavia). ENV 2:n säädöt MOD-sivulla." },
         { "fvel", "FILTER", "VELOCITY", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.fvel = v; }, "Velocityn vaikutus rajataajuuteen." },
