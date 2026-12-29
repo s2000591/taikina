@@ -1,5 +1,6 @@
 #pragma once
 // APVTS-layout ParamDefs.h:n määrittelyistä ja arvojen muotoilu
+#include "ui/EfektiPaneeli.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "ParamDefs.h"
 
@@ -67,6 +68,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
             v.push_back (std::make_unique<AudioParameterFloat> (pid, nm, r, d.def, attr));
         }
     }
-    return { v.begin(), v.end() };
+    juce::AudioProcessorValueTreeState::ParameterLayout l { v.begin(), v.end() };
+    kh::ui::lisaaEfektit (l);   // efektimoduuli: fx1_efe ... fx5_jaa, oletuksena pois
+    return l;
 }
 } // namespace tk

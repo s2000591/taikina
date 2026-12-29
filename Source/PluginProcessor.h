@@ -12,6 +12,7 @@
 #include "Efektit.h"
 #include "Params.h"
 #include "SafetyChain.h"
+#include "ui/EfektiPaneeli.h"
 
 class TaikinaProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -108,6 +109,9 @@ private:
 
     std::unique_ptr<tk::Engine> engine;
     std::vector<std::atomic<float>*> raw;
+    kh::ui::EfektiSilta module { apvts };                // efektimoduuli (kirjasto) neljän paikan jälkeen
+    std::array<int, 8> heldNotes {}; int heldN = 0;      // äänisäie: moduulin sointuefektit
+    void held (int note, bool on);
     kh::SafetyChain safety;
     bool prepared = false;
 

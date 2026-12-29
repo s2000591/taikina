@@ -125,6 +125,11 @@ public:
     juce::Rectangle<int> getTooltipBounds (const juce::String& t, juce::Point<int> p, juce::Rectangle<int> a) override { return kh::ui::tooltipBounds (t, p, a); }
     void drawTooltip (juce::Graphics& g, const juce::String& t, int w, int h) override { kh::ui::drawTooltip (*this, g, t, w, h); }
     juce::Font getPopupMenuFont() override { return mono (15.0f); }
+    // efektimoduulin osat (kirjaston EfektiPaneeli): väri paikan alueesta
+    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
+    void drawGroupComponentOutline (juce::Graphics&, int w, int h, const juce::String&, const juce::Justification&, juce::GroupComponent&) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool, int, int, int, int, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return mono (13.0f); }
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int) override { return mono (13.0f, true); }
 };
@@ -166,6 +171,7 @@ private:
     void showPresetMenu();
     void chooseFileB();
     void showEditMenu();
+    kh::ui::EfektiPaneeli module { proc.apvts };               // efektimoduuli FX-sivun alaosassa
     std::vector<std::unique_ptr<juce::TextButton>> moveBtns;   // efektipaikan siirto vasemmalle / oikealle
     std::vector<std::unique_ptr<tkui::LfoView>> lfoViews;
     std::vector<std::unique_ptr<tkui::EnvView>> envViews;

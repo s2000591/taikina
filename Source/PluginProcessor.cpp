@@ -45,7 +45,8 @@ void TaikinaProcessor::prepareToPlay (double sampleRate, int)
     engine->setParams (readParams());
     engine->prepare (sampleRate);
     safety.prepare (sampleRate);
-    rate = sampleRate;
+    rate = sampleRate; heldN = 0;
+    module.prepare (sampleRate);
     syncFx (true);
     prepared = true;
 }
@@ -116,15 +117,15 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const int at = juce::jlimit (0, total, meta.samplePosition);
         if (at > cursor) { engine->render (L + cursor, R + cursor, at - cursor); cursor = at; }
         const auto m = meta.getMessage();
-        if (m.isNoteOn()) engine->noteOn (m.getNoteNumber(), m.getFloatVelocity());
-        else if (m.isNoteOff()) engine->noteOff (m.getNoteNumber());
+        if (m.isNoteOn()) { engine->noteOn (m.getNoteNumber(), m.getFloatVelocity()); held (m.getNoteNumber(), true); }
+        else if (m.isNoteOff()) { engine->noteOff (m.getNoteNumber()); held (m.getNoteNumber(), false); }
         else if (m.isPitchWheel()) engine->pitchBend ((m.getPitchWheelValue() - 8192) / 8192.0);
         else if (m.isControllerOfType (1)) engine->modWheel (m.getControllerValue() / 127.0);
         else if (m.isChannelPressure()) engine->aftertouch (m.getChannelPressureValue() / 127.0);
         else if (m.isAftertouch()) engine->polyPressure (m.getNoteNumber(), m.getAfterTouchValue() / 127.0);
         else if (m.isSustainPedalOn()) engine->sustainPedal (true);
         else if (m.isSustainPedalOff()) engine->sustainPedal (false);
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) engine->allNotesOff (m.isAllSoundOff());
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine->allNotesOff (m.isAllSoundOff()); heldN = 0; }
     }
     if (cursor < total) engine->render (L + cursor, R + cursor, total - cursor);
     // efektipaikat sarjassa (matriisin FX-kohteet: globaalit lähteet)
@@ -143,9 +144,19 @@ void TaikinaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             sl.active->process (L, R, total, fxCtx);
         }
     }
+    module.process (buffer, heldNotes.data(), heldN, std::max (0.0, fxCtx.ppq), fxCtx.bpm);   // kaikki paikat pois = ääni menee läpi bittitarkasti
     voicesLit.store (engine->activeVoices()); playPos.store ((float) engine->playPos(), std::memory_order_relaxed); seqShown.store (engine->seqStep(), std::memory_order_relaxed);
     for (int k = 0; k < tk::kLfos; ++k) { lfoShown[k].store ((float) engine->lfoValue (k), std::memory_order_relaxed); lfoPhaseShown[k].store ((float) engine->lfoPhase (k), std::memory_order_relaxed); }
     safety.process (L, R, total);   // kuulon turvaketju: aina viimeisenä
+}
+
+// soivat koskettimet järjestyksessä matalimmasta (enintään 8)
+void TaikinaProcessor::held (int note, bool on)
+{
+    int k = 0; while (k < heldN && heldNotes[(size_t) k] < note) ++k;
+    const bool have = k < heldN && heldNotes[(size_t) k] == note;
+    if (on && ! have && heldN < 8) { for (int i = heldN; i > k; --i) heldNotes[(size_t) i] = heldNotes[(size_t) i - 1]; heldNotes[(size_t) k] = note; ++heldN; }
+    else if (! on && have) { for (int i = k; i + 1 < heldN; ++i) heldNotes[(size_t) i] = heldNotes[(size_t) i + 1]; --heldN; }
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +329,7 @@ juce::String TaikinaProcessor::applyPreset (int index)
         for (const auto& x : ps.v) if (juce::String (x.first) == d.id) { v = x.second; named = true; }
         if (named || ! keep) setParam (apvts, d.id, v);
     }
+    kh::ui::asetaEfektit (apvts, std::string (ps.module));   // moduuli: presetin efektit, muuten pois
     // presetti, joka säätää suodinta, myös kytkee sen päälle
     for (const auto& x : ps.v) for (auto* f : { "ftype", "cutoff", "reso", "drive", "fenv" }) if (juce::String (x.first) == f) setParam (apvts, "filterOn", 1.0f);
     for (const auto& x : ps.v) if (juce::String (x.first).endsWith ("dst") && (x.second == tk::mdCutoff || x.second == tk::mdReso || x.second == tk::mdDrive)) setParam (apvts, "filterOn", 1.0f);
@@ -472,7 +484,7 @@ juce::String TaikinaProcessor::resample (double holdSec, bool withFx, bool async
     for (int i = 0; i < tk::kSeqSteps; ++i) { sq[(size_t) i] = seqSlice[(size_t) i].load(); sr2[(size_t) i] = seqRev[(size_t) i].load(); }
     const auto st = std::make_shared<std::array<std::array<float, tk::kSteps>, tk::kLfos>>();
     for (int k = 0; k < tk::kLfos; ++k) for (int i = 0; i < tk::kSteps; ++i) (*st)[(size_t) k][(size_t) i] = steps[(size_t) k][(size_t) i].load();
-    const double bpm = shownBpm.load();
+    const double bpm = shownBpm.load(); const auto mod = kh::ui::lueEfektit (apvts);
     const auto fo = flattenOpts();
     const double hz = pattern || (p.autoRoot && origRootHz <= 20.0) ? 0.0 : 440.0 * std::exp2 ((note - 69) / 12.0);
     auto nm = origName.upToLastOccurrenceOf (" R", false, false);
@@ -487,6 +499,7 @@ juce::String TaikinaProcessor::resample (double holdSec, bool withFx, bool async
         for (int k = 0; k < tk::kLfos; ++k) for (int i = 0; i < tk::kSteps; ++i) e->steps (k).setStep (i, (*st)[(size_t) k][(size_t) i]);
         std::array<std::unique_ptr<tk::FxUnit>, tk::kFxSlots> units;
         if (withFx) for (int k = 0; k < tk::kFxSlots; ++k) units[(size_t) k] = tk::makeFx (p.fx[(size_t) k].type, sr, (uint32_t) (k + 1));
+        kfx::Efektiketju chain; if (withFx) { chain.rakenna (mod); chain.prepare (sr); chain.rakenna (mod); chain.aseta (mod); chain.nuotit (&note, 1); chain.nuottiAlkoi (note); }
         e->setTransport (bpm, 0.0, false);
         constexpr int bs = 256;
         const int hold = (int) (holdSec * sr), maxLen = hold + (int) (12.0 * sr);
@@ -510,6 +523,11 @@ juce::String TaikinaProcessor::resample (double holdSec, bool withFx, bool async
                     fp.a = (float) juce::jlimit (0.0, 1.0, fp.a + fm[2 * k]); fp.mix = (float) juce::jlimit (0.0, 1.0, fp.mix + fm[2 * k + 1]);
                     u->set (fp, c); u->process (l.data(), r.data(), bs, c);
                 }
+            if (withFx)
+            {
+                chain.aika (at / sr * bpm / 60.0, bpm);
+                for (int i = 0; i < bs; ++i) { double a = l[(size_t) i], b = r[(size_t) i]; chain.process (a, b); l[(size_t) i] = (float) a; r[(size_t) i] = (float) b; }
+            }
             float bp = 0.0f;
             for (int i = 0; i < bs; ++i)
             {
@@ -538,6 +556,7 @@ juce::String TaikinaProcessor::resample (double holdSec, bool withFx, bool async
                 if (keepIds.contains (id) || (! withFx && id.startsWith ("fx"))) continue;
                 setParam (apvts, id, id == "fx4type" ? 0.0f : d.def);
             }
+            if (withFx) kh::ui::asetaEfektit (apvts, std::string());
             if (pattern) setParam (apvts, "autoRoot", 1.0f);
             filterSeen = filterNow();
             const double secs = (double) res->L.size() / sr;

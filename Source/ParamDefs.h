@@ -31,7 +31,9 @@ struct Def
 
 inline int toI (float v) { return (int) std::lround (v); }
 
-inline const Names& modeNames() { static const Names n { "CLASSIC", "STRETCH", "GRAIN", "FREEZE", "RESYNTH", "C64 DIGI", "CYCLIC", "MORPH" }; return n; }
+inline const Names& modeNames() { static const Names n { "CLASSIC", "STRETCH", "GRAIN", "FREEZE", "RESYNTH", "C64 DIGI", "CYCLIC", "MORPH", "AMIGA" }; return n; }
+inline const Names& amigaNames() { static const Names n { "A500", "A1200" }; return n; }
+inline const Names& amStereoNames() { static const Names n { "SAMPLE", "MONO" }; return n; }
 inline const Names& morphNames() { static const Names n { "BLEND", "MULTIPLY", "VOCODE" }; return n; }
 inline const Names& fitNames() { static const Names n { "OFF", "1 BEAT", "2 BEATS", "1 BAR", "2 BARS", "4 BARS", "8 BARS", "16 BARS" }; return n; }
 inline const Names& stAlgoNames() { static const Names n { "AUTO", "MELODIC", "POLY" }; return n; }
@@ -218,6 +220,13 @@ inline const std::vector<Def>& defs()
         { "cyFade", "ENGINE", "SMOOTH", 0, 1, 0.15f, 0, fmPct, nullptr, [] (Params& p, float v) { p.cyFade = v; }, "CYCLIC: palojen ristihäivytys. 0 % = kova, metallinen sauma." },
         { "cyKey", "ENGINE", "TUNED BUZZ", 0, 1, 0, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.cyKey = v > 0.5f; },
           "CYCLIC: ON = palan pituus seuraa kosketinta, joten surinakin soi vireessä." },
+        { "amRate", "ENGINE", "SAMPLE RATE", 2000, 28867, 16574, 12000, fmHz, nullptr, [] (Params& p, float v) { p.am.rate = v; },
+          "AMIGA: millä taajuudella sample on tallennettu levykkeelle. 16574 Hz = trackerien C-3, 8287 Hz = C-2 (tummempi, rahisevampi, puolet pienempi). Matriisin kohde DIGI RATE." },
+        { "amBits", "ENGINE", "BITS", 1, 8, 8, 0, fmInt, nullptr, [] (Params& p, float v) { p.am.bits = toI (v); }, "AMIGA: bittien määrä. Oikea kone = 8. Matriisin kohde DIGI BITS." },
+        { "amModel", "ENGINE", "MODEL", 0, amiga::mCount - 1, 0, 0, fmChoice, &amigaNames(), [] (Params& p, float v) { p.am.model = toI (v); }, "AMIGA: A500 = kiinteä lämmin alipäästö (noin 5 kHz). A1200 = kirkas, kaikki rahina läpi." },
+        { "amLed", "ENGINE", "LED FILTER", 0, 1, 0, 0, fmChoice, &offOnNames(), [] (Params& p, float v) { p.am.led = v > 0.5f; }, "AMIGA: virtavalon mukana kytkeytyvä 12 dB:n alipäästö noin 3,3 kHz:ssä." },
+        { "amHot", "ENGINE", "HOT SAMPLING", 0, 1, 0, 0, fmPct, nullptr, [] (Params& p, float v) { p.am.hot = v; }, "AMIGA: sample digitoidaan liian kovalla, enintään +24 dB. Kova leikkaus kuuluu rummuissa." },
+        { "amMono", "ENGINE", "STEREO", 0, 1, 0, 0, fmChoice, &amStereoNames(), [] (Params& p, float v) { p.am.mono = v > 0.5f; }, "AMIGA: SAMPLE = samplen oma stereo, MONO = yksi kanava kuten oikeasti levykkeellä. Kovaa vasen-oikea-stereota ei ole." },
         { "digiRate", "ENGINE", "RATE", 1000, 22050, 8000, 8000, fmHz, nullptr, [] (Params& p, float v) { p.digi.rate = v; },
           "C64 DIGI: näytetaajuus. Peleissä tyypillisesti 4-8 kHz. Pienempi = tummempi ja rähisevämpi. Matriisin kohde DIGI RATE." },
         { "digiBits", "ENGINE", "BITS", 1, 8, 4, 0, fmInt, nullptr, [] (Params& p, float v) { p.digi.bits = toI (v); }, "C64 DIGI: bittien määrä. 4 = $D418-rekisterin 16 tasoa, 1 = piipperi. Matriisin kohde DIGI BITS." },
