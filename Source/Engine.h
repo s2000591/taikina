@@ -34,10 +34,11 @@
 #include "Sampler.h"    // kirjasto: ksamp::SincTable (HQ-interpolointi)
 #include "Mod.h"
 #include "C64Digi.h"
+#include "Amiga.h"
 
 namespace tk
 {
-enum EngineMode { emClassic = 0, emStretch, emGrain, emFreeze, emResynth, emDigi, emCyclic, emMorph, emCount };
+enum EngineMode { emClassic = 0, emStretch, emGrain, emFreeze, emResynth, emDigi, emCyclic, emMorph, emAmiga, emCount };
 enum MorphType { moBlend = 0, moMultiply, moVocode, moCount };
 constexpr int kWarp = 12, kSeqSteps = 32;
 // FIT: soittoalueen kesto iskuina (0 = ei)
@@ -88,6 +89,7 @@ struct Params
     float digiTone = 0.0f;
     bool filterOn = true;                                                             // OFF = suodinta ei lasketa (säästää eniten tehoa)
     bool fbFilter = false;                                                            // GRAIN FEEDBACK: kierros kulkee suotimen läpi
+    amiga::AmigaParams am;                                                           // AMIGA
     c64::DigiParams digi;                                                             // C64 DIGI
     int sliceMode = slOff, sliceKey = 36, sliceGrid = 3; float sliceSens = 0.6f, sliceRnd = 0.0f; bool sliceOn = false;   // sliceOn: soi loppuun asti
     int filterType = kh::Suodin::tMoog; float cutoff = 18000.0f, reso = 0.0f, drive = 0.0f, luonne = 0.5f, fkey = 0.5f, fenv = 0.0f, fvel = 0.0f;
@@ -223,7 +225,7 @@ public:
     int note() const { return curNote; }
     long age() const { return startedAt; }
     double level() const { return eg[0].out; }
-    double shownPos (const Params& p) const { return p.mode == emClassic || p.mode == emDigi ? pos : timePos; }
+    double shownPos (const Params& p) const { return p.mode == emClassic || p.mode == emDigi || p.mode == emAmiga ? pos : timePos; }
     void pressure (double v) { polyAT = v; }
     bool sustained = false, seq = false;   // seq = SLICE-kuvion soittama
     struct Opts { int slice = -1; double st = 0.0; bool flip = false; };
@@ -265,7 +267,7 @@ public:
         }
         for (auto& g : grains) g.on = false;
         nextGrain = 0.0; timeEnded = false; lastSrc = -1.0; hzA = 0.0; hzB = -1.0; cyLeft = 0.0; cyPrevOn = cyFin = false; ringW = 0; ringEnv = 1.0; fbDc[0] = fbDc[1] = 0.0; tonePh = 0.0; xfFor = { -1.0, -1.0, -1.0 };
-        digi.reset ((uint32_t) (stamp * 40503u + 7u));
+        digi.reset ((uint32_t) (stamp * 40503u + 7u)); paula.reset (1u);
         fz.reset ((uint32_t) (stamp * 2654435761u) ^ (uint32_t) (idx + 1)); rs.reset();
         ctr = 0;
     }
@@ -320,9 +322,9 @@ public:
         if (const double beats = fitBeats (p.fit); beats > 0.0 && fullB - fullA > 1.0)
             fitMul = (fullB - fullA) / s.rate / (beats * 60.0 / std::max (20.0, c.bpm)) * (p.warpOn ? p.warp.meanSlow (fullA / len, fullB / len) : 1.0);
         double rate = 1.0, tgL = 1.0, tgR = 1.0;
-        const bool direct = p.mode == emClassic || p.mode == emDigi;   // lukukohta kulkee sävelen tahdissa
-        const double digiIn = (s.peak > 1e-6f ? 1.0 / s.peak : 1.0) * std::pow (10.0, p.digi.crunch * 24.0 / 20.0);   // koko bittialue käyttöön
-        const double digiOut = std::min (1.0, (double) s.peak) * std::pow (10.0, -p.digi.crunch * 12.0 / 20.0);
+        const bool direct = p.mode == emClassic || p.mode == emDigi || p.mode == emAmiga;   // lukukohta kulkee sävelen tahdissa
+        const double digiIn = (s.peak > 1e-6f ? 1.0 / s.peak : 1.0) * std::pow (10.0, (p.mode == emAmiga ? p.am.hot : p.digi.crunch) * 24.0 / 20.0);   // koko bittialue käyttöön
+        const double digiOut = std::min (1.0, (double) s.peak) * std::pow (10.0, -(p.mode == emAmiga ? p.am.hot : p.digi.crunch) * 12.0 / 20.0);
         // luku kohdasta x: loopin saumassa ristihäivytys alun edeltävään kohtaan
         auto readAt = [&] (double x, double rt, double& l, double& r)
         {
@@ -358,8 +360,8 @@ public:
                 lv.blur = std::clamp (p.blur + md[mdBlur], 0.0, 1.0); lv.shimmer = std::clamp (p.shimmer + md[mdShimmer], 0.0, 1.0);
                 lv.rsStretch = std::clamp (p.rsStretch + md[mdStretch], -1.0, 1.0);
                 lv.partials = std::clamp ((int) std::lround (p.rsPartials + md[mdPartials] * ModScale::partials), 1, kPeaks);
-                lv.digiRate = std::clamp (p.digi.rate * std::exp2 (md[mdDigiRate] * ModScale::digiOct), 500.0, 44100.0);
-                lv.digiBits = std::clamp ((int) std::lround (p.digi.bits + md[mdDigiBits] * ModScale::digiBits), 1, 8);
+                lv.digiRate = std::clamp ((p.mode == emAmiga ? p.am.rate : p.digi.rate) * std::exp2 (md[mdDigiRate] * ModScale::digiOct), 500.0, 44100.0);
+                lv.digiBits = std::clamp ((int) std::lround ((p.mode == emAmiga ? p.am.bits : p.digi.bits) + md[mdDigiBits] * ModScale::digiBits), 1, 8);
                 lv.cyLen = std::clamp (p.cyLen * std::exp2 (md[mdCycle] * ModScale::cycleOct), 0.001, 1.0);
                 const double env2 = eg[1].out;
                 const double fk = p.sliceMode != slOff ? 1.0 : std::exp2 ((curNote - 60) / 12.0 * p.fkey);   // SLICE: kosketin on pala, ei sävel
@@ -394,6 +396,13 @@ public:
             if (direct && ! ended)
             {
                 if (p.mode == emClassic) readAt (pos, rate, l, r);
+                else if (p.mode == emAmiga)
+                {
+                    amiga::AmigaParams d = p.am; d.rate = lv.digiRate; d.bits = lv.digiBits;
+                    paula.tick (d, rate * fs / s.rate, fs, [&] (double t, double per, double& a, double& b)
+                    { readAt (pos + dir * rate * t, rate * per, a, b); a *= digiIn; b *= digiIn; }, l, r);
+                    l *= digiOut; r *= digiOut;
+                }
                 else
                 {
                     c64::DigiParams d = p.digi; d.rate = lv.digiRate; d.bits = lv.digiBits;
@@ -865,7 +874,7 @@ private:
     double timePos = 0.0, nextGrain = 0.0, grainNorm = 1.0; int tdir = 1; bool timeEnded = false;
     double lastSrc = -1.0, hzA = 0.0, hzHit = 0.0, hzB = -1.0, hzSp = 1.0, hzPre = 0.0, hzGrain = 0.0; bool inHit = false;   // POLY ja KEEP HITS
     double cySrc = 0.0, cyPrev = 0.0, cyLeft = 0.0, cyAge = 0.0, cyF = 1.0; bool cyPrevOn = false, cyFin = false;                // CYCLIC
-    c64::Digi digi; double tonePh = 0.0, toneInc = 0.0;
+    amiga::Paula paula; c64::Digi digi; double tonePh = 0.0, toneInc = 0.0;
     bool rvs = false; double addSt = 0.0, fullA = 0.0, fullB = 0.0;
     std::array<double, 3> xfFor { -1.0, -1.0, -1.0 }; double xfCorr = 0.0;
     std::vector<std::complex<float>> ring; long long ringW = 0; double ringEnv = 0.0, fbDc[2] {};   // GRAIN FEEDBACK

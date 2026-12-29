@@ -21,7 +21,7 @@
 
 namespace c64
 {
-enum Chip { ch6581 = 0, ch8580, chPwm, chClean, chDelta, chCount };
+enum Chip { ch6581 = 0, ch8580, chPwm, chClean, chDelta, chCount, chPaula = 16 };   // chPaula: Amiga.h, ei CHIP-listassa
 
 struct DigiParams { double rate = 8000.0; int bits = 4, chip = ch6581; bool keyClock = true; double crunch = 0.0, bad = 0.5, hiss = 0.1; };
 
@@ -104,8 +104,8 @@ public:
         }
         next -= 1.0; start -= 1.0; if (pendT >= 0.0) pendT = std::max (0.0, pendT - 1.0);
         cycles += cyc; if (cycles >= 63.0 * 312.0) cycles -= 63.0 * 312.0;
-        const double n = p.hiss * p.hiss * (p.chip == ch8580 ? 0.12 : p.chip == chClean ? 0.0 : 0.04);
-        const double kh = 6.2832 * 16.0 / fs, kl = p.chip == chClean ? 1.0 : 1.0 - std::exp (-6.2832 * 16000.0 / fs);
+        const double n = p.hiss * p.hiss * (p.chip == ch8580 ? 0.12 : p.chip == chClean || p.chip == chPaula ? 0.0 : 0.04);
+        const double kh = 6.2832 * 16.0 / fs, kl = p.chip == chClean || p.chip == chPaula ? 1.0 : 1.0 - std::exp (-6.2832 * 16000.0 / fs);
         for (int c = 0; c < 2; ++c)
         {
             double x = acc[c] + n * rnd();
@@ -128,6 +128,7 @@ public:
     {
         const int b = std::clamp (p.bits, 1, 8), n = 1 << b;
         x = std::clamp (x, -1.0, 1.0);
+        if (p.chip == chPaula) { const double h = n / 2; return std::clamp (std::round (x * h), -h, h - 1.0) / h; }   // etumerkillinen: hiljaisuus on tasan 0
         const int k = std::clamp ((int) std::floor ((x * 0.5 + 0.5) * n), 0, n - 1);
         if (p.chip == chPwm || p.chip == chClean) return 2.0 * (k + 0.5) / n - 1.0;
         const auto& t = Levels::get().t[p.chip == ch6581 ? 0 : 1][(size_t) b];

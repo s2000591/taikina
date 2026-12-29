@@ -588,6 +588,25 @@ int main()
         }
         check (all && std::string (kh::Suodin::name (kh::Suodin::tCount - 1)) == "Kuikka LP", "suotimet (" + std::to_string ((int) kh::Suodin::tCount) + "): soivat ja pysyvät rajoissa, Kuikka LP huippu " + std::to_string (kuikka) + bad);
     }
+    // ===================== v0.5.0: AMIGA
+    {
+        const double sr = 48000.0; std::vector<float> x ((size_t) (2 * sr)); for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (0.5 * std::sin (2 * tk::kPi * 220.0 * (double) i / sr));
+        auto sn = tk::build (x, x, 1, sr, "sine", tk::FlattenOpts {}, 220.0); auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); e.setSample (sn.get());
+        tk::Params q; q.filterOn = false; q.velAmp = 0.0f; q.mode = tk::emAmiga; q.autoRoot = false; q.root = 57; q.am.rate = 8000; q.am.model = amiga::mA1200;
+        auto band = [&] (const std::vector<float>& y, double hz) { double re = 0, im = 0; const int a = (int) (0.2 * fs), N = 24000; for (int i = 0; i < N; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N), t = 2 * tk::kPi * hz * i / fs; re += y[(size_t) (a + i)] * w * std::cos (t); im += y[(size_t) (a + i)] * w * std::sin (t); } return 4.0 * std::sqrt (re * re + im * im) / N; };
+        auto go = [&] (int n) { e.allNotesOff (true); e.setParams (q); return play (e, n, 1.0, fs); };
+        auto a = go (57), b = go (69); const double f = band (a, 220), im1 = band (a, 7780), im2 = band (b, 15560);
+        check (f > 0.4 && f < 0.6 && im1 > 0.005 && im2 > 0.003 && band (b, 7560) < 0.3 * im2, "AMIGA: perussävel " + std::to_string (f) + ", peilikuva seuraa säveltä " + std::to_string (im1) + " / " + std::to_string (im2));
+        q.am.model = amiga::mA500; const double w = band (go (57), 7780); q.am.led = true; const double l = band (go (57), 7780);
+        check (w < 0.65 * im1 && w > 0.4 * im1 && l < 0.25 * w, "AMIGA: A500 vaimentaa 7,8 kHz " + std::to_string (20 * std::log10 (w / im1)) + " dB, LED vielä " + std::to_string (20 * std::log10 (l / w)) + " dB");
+        std::vector<float> z ((size_t) sr, 0.0f); z[100] = 0.9f; auto sz = tk::build (z, z, 1, sr, "z", tk::FlattenOpts {}, 220.0); e.setSample (sz.get()); auto h = go (57); double tail = 0; for (size_t i = (size_t) (0.5 * fs); i < h.size(); ++i) tail = std::max (tail, (double) std::abs (h[i])); check (tail < 1e-5, "AMIGA: hiljaisuus on hiljaa (" + std::to_string (tail) + ")");
+        e.setSample (sn.get()); bool ok = true; for (int m : { 0, 1 }) for (int bits : { 1, 4, 8 }) for (int n : { 21, 57, 105 }) for (float hot : { 0.0f, 1.0f }) { q.am.model = m; q.am.bits = bits; q.am.hot = hot; q.am.rate = 2000 + 8000 * m; auto y = go (n); double pk = 0; for (auto v : y) { ok &= std::isfinite (v); pk = std::max (pk, (double) std::abs (v)); } if (pk > 1.6 || pk < 0.02) { ok = false; std::printf ("  %d %d %d %g: %g\n", m, bits, n, hot, pk); } }
+        check (ok, "AMIGA: mallit, bitit ja 7 oktaavia rajoissa");
+        // samplen oma stereo säilyy, MONO yhdistää: ei kovaa stereota kummassakaan
+        std::vector<float> R = x; for (auto& v : R) v *= 0.5f; auto st = tk::build (x, R, 2, sr, "st", tk::FlattenOpts {}, 220.0); e.setSample (st.get()); q = {}; q.filterOn = false; q.mode = tk::emAmiga; q.autoRoot = false; q.root = 57; double el[2] {}, er[2] {};
+        for (int mono = 0; mono < 2; ++mono) { q.am.mono = mono; e.allNotesOff (true); e.setParams (q); e.noteOn (57, 1.0f); std::vector<float> u (24000), v (24000); for (int i = 0; i < 24000; i += 240) e.render (&u[(size_t) i], &v[(size_t) i], 240); for (size_t i = 4000; i < 24000; ++i) { el[mono] += u[i] * u[i]; er[mono] += v[i] * v[i]; } }
+        check (std::abs (std::sqrt (er[0] / el[0]) - 0.5) < 0.03 && std::abs (er[1] / el[1] - 1.0) < 1e-6, "AMIGA: SAMPLE pitää samplen stereon, MONO keskellä");
+    }
     std::printf ("%d virhettä\n", fails);
     return fails;
 }

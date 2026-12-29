@@ -6,6 +6,17 @@ rakenna vokaalista urkuja. Ei ole tarkoitettu isojen monisamplepakettien soittam
 Signaalitie: **SAMPLE → MOOTTORI → SUODIN → VCA → efektit**. Johdotus on kiinteä, mutta jokaisen osan tyypin
 voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
+## Uutta (v0.5.0)
+
+- **Efektimoduuli** (FX-sivun alaosa): kirjaston viisi paikkaa väri, liike, outo, viive ja kaiku, yhteensä 63 efektiä.
+  Sama moduuli kuin Kohtauksessa ja Pallomeressä. Ketjussa neljän vanhan FX-paikan jälkeen; oletuksena pois, jolloin ääni
+  menee läpi bittitarkasti. Tallentuu projektiin, kulkee RESAMPLE WITH FX:n ja UNDOn mukana, ja presetti voi asettaa sen.
+  Moduulin säätimet eivät (vielä) ole modulaatiomatriisin kohteita, mutta isännästä ne voi automatisoida.
+- **AMIGA** (MODE): sample kuin tracker-levykkeellä: 8 bittiä, matala SAMPLE RATE, sävel lukunopeutta muuttamalla ilman
+  pehmennystä. MODEL A500 (lämmin alipäästö) tai A1200 (kirkas), LED FILTER, HOT SAMPLING ja STEREO: SAMPLE tai MONO.
+  Kovaa vasen-oikea-stereota ei ole tarkoituksella. Näyttää, mahtuuko sample 880 kt:n levykkeelle. Oma malli (`Source/Amiga.h`).
+- Uudet presetit ryhmissä AMIGA ja MODULE. Kirjasto päivitetty; vanhat moottorit ja suotimet soivat ennallaan.
+
 ## Uutta (v0.4.0)
 
 - **FILTER ON / OFF.** Suodin oli raskain osa koko pluginia (16 äänellä moninkertainen kuorma moottoriin verrattuna), eikä
