@@ -6,6 +6,10 @@ rakenna vokaalista urkuja. Ei ole tarkoitettu isojen monisamplepakettien soittam
 Signaalitie: **SAMPLE → MOOTTORI → SUODIN → VCA → efektit**. Johdotus on kiinteä, mutta jokaisen osan tyypin
 voi vaihtaa (moottori, suodin, verhojen ja LFOjen tyypit, efektipaikat).
 
+## Kevennys (v0.5.1)
+
+Uudempi kirjasto: suotimet, säröt ja osa kaiuista ovat kevyempiä, ja ääni on ennallaan. 400 koetta on bitilleen samoja (ilman ladattua samplea). Mittaukset ovat [kirjaston kuormamittauksissa](https://github.com/s2000591/kirjasto/blob/main/docs/Kuorma.md). Ei kokeiltu DAWissa.
+
 ## Uutta (v0.5.0)
 
 - **Efektimoduuli** (FX-sivun alaosa): kirjaston viisi paikkaa väri, liike, outo, viive ja kaiku, yhteensä 63 efektiä.
