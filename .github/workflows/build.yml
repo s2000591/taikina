@@ -9,7 +9,22 @@ permissions:
   contents: write
 
 jobs:
+  # Testit ensin: jos jokin epäonnistuu, Windows-käännös ja julkaisu jäävät tekemättä.
+  testit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Testit
+        run: |
+          mkdir -p ulos
+          g++ -std=c++17 -O2 -ISource -Ilib/kirjasto/include tests/engine_test.cpp -o engine_test
+          ./engine_test ulos
+
   windows:
+    needs: testit
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

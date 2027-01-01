@@ -1,4 +1,5 @@
 // Taikina: moottorin testit ilman JUCEa (CMake -DTK_BUILD_TESTS=ON). Tulostaa "ok" / "FAIL" ja palauttaa virheiden määrän.
+#include <memory>     // moottori on lähes 5 Mt, joten se ei mahdu pinoon
 #include <cstdio>
 #include <string>
 #include "Engine.h"
@@ -71,7 +72,7 @@ int main()
     double rough = 0; for (int i = lp.start; i < lp.end - 1; ++i) rough = std::max (rough, (double) std::abs (f->ch[0][(size_t) i + 1] - f->ch[0][(size_t) i]));
     check (lp.score > 0.9 && jump < 0.5 * rough, "AUTO LOOP: korrelaatio " + std::to_string (lp.score) + ", sauman hyppy " + std::to_string (jump) + " (suurin askel " + std::to_string (rough) + ")");
     // CLASSIC: soitto ylös oktaavi, looppi pitää äänen pidempään kuin sample
-    tk::Engine e; e.prepare (fs); e.setSample (f.get());
+    auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); e.setSample (f.get());
     tk::Params p; p.loopMode = tk::lpForward; p.loopStart = (float) lp.start / f->length; p.loopEnd = (float) lp.end / f->length; p.xfade = 0.05f;
     p.cutoff = 20000.0f; e.setParams (p);
     auto y = play (e, 57, 4.0, fs, 3.5);
@@ -125,7 +126,7 @@ int main()
     {
         auto st = violinish (44100.0, 2.0, off);
         check (st->marks.size() > 400, "STRETCH: perusjaksojen merkit " + std::to_string (st->marks.size()) + " (odotus noin 440)");
-        tk::Engine e2; e2.prepare (fs); e2.setSample (st.get());
+        auto e2P = std::make_unique<tk::Engine>(); auto& e2 = *e2P; e2.prepare (fs); e2.setSample (st.get());
         tk::Params q; q.mode = tk::emStretch; q.cutoff = 20000.0f; q.env[0].adsr.r = 0.01f; e2.setParams (q);
         auto a = play (e2, 69, 3.0, fs);   // A4 = oktaavi ylös
         const double f1 = pitchOf (a, 0.5), d1 = endOf (a);
@@ -152,7 +153,7 @@ int main()
     {
         auto st = violinish (44100.0, 2.0, off);
         check (st->spec && st->spec->frames > 150, "spektrianalyysi: " + std::to_string (st->spec ? st->spec->frames : 0) + " kehystä");
-        tk::Engine e3; e3.prepare (fs); e3.setSample (st.get());
+        auto e3P = std::make_unique<tk::Engine>(); auto& e3 = *e3P; e3.prepare (fs); e3.setSample (st.get());
         tk::Params q; q.mode = tk::emFreeze; q.speed = 0.0f; q.scan = 0.5f; q.cutoff = 20000.0f; q.velAmp = 0.0f; e3.setParams (q);
         auto a = play (e3, 57, 2.5, fs);
         double rmsF = 0; for (int i = (int) (1.0 * fs); i < (int) (2.0 * fs); ++i) rmsF += a[(size_t) i] * a[(size_t) i]; rmsF = std::sqrt (rmsF / fs);
@@ -200,7 +201,7 @@ int main()
         };
         auto rmsW = [&] (const std::vector<float>& a, double t0, double t1)
         { double e = 0; int c = 0; for (int i = (int) (t0 * fs); i < (int) (t1 * fs) && i < (int) a.size(); ++i) { e += a[(size_t) i] * a[(size_t) i]; ++c; } return std::sqrt (e / std::max (1, c)); };
-        tk::Engine e; e.prepare (fs); e.setSample (sn.get());
+        auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); e.setSample (sn.get());
         tk::Params q; q.cutoff = 20000.0f; q.velAmp = 0.0f; q.autoRoot = false; q.root = 57;
         // LFO 1 SINE 4 Hz -> PITCH ±1 st
         q.lfo[0].type = tk::ltSine; q.lfo[0].rate = 4.0f; q.lfo[0].retrig = true;
@@ -343,7 +344,7 @@ int main()
         double pk = 0; for (int i = (int) (0.5 * fs); i < (int) fs; ++i) pk = std::max (pk, (double) std::abs (L[(size_t) i]));
         check (pk > 0.3 && pk < 0.45, "EQ LOW +12 dB: 50 Hz 0,1 -> " + std::to_string (pk));
         // matriisi: MACRO 2 -> FX 3 MIX (globaali kohde)
-        tk::Engine e; e.prepare (fs); tk::Params q; q.macro[1] = 0.5f; q.mat[0] = { tk::msMacro2, tk::mdFx3Mix, tk::msOff, 0.8f };
+        auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); tk::Params q; q.macro[1] = 0.5f; q.mat[0] = { tk::msMacro2, tk::mdFx3Mix, tk::msOff, 0.8f };
         q.mat[1] = { tk::msVel, tk::mdFx1A, tk::msOff, 1.0f };   // äänikohtainen lähde: ei vaikutusta efektiin
         e.setParams (q);
         double fm[tk::kFxSlots * 2]; e.fxMods (fm);
@@ -361,7 +362,7 @@ int main()
         std::vector<float> sL ((size_t) (2 * sr));
         for (size_t i = 0; i < sL.size(); ++i) sL[i] = (float) (0.5 * std::sin (2 * tk::kPi * 220.0 * (double) i / sr));
         auto sn = tk::build (sL, sL, 1, sr, "sine", off, 220.0);
-        tk::Engine e; e.prepare (fs); e.setSample (sn.get());
+        auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); e.setSample (sn.get());
         tk::Params q; q.cutoff = 20000.0f; q.velAmp = 0.0f; q.mode = tk::emDigi; q.autoRoot = false; q.root = 57; q.digi.rate = 8000; q.digi.hiss = 0; q.digi.bad = 0;
         auto band = [&] (const std::vector<float>& x, double hz) { double re = 0, im = 0; const int a = (int) (0.2 * fs), N = 24000; for (int i = 0; i < N; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * tk::kPi * i / N), t = 2 * tk::kPi * hz * i / fs; re += x[(size_t) (a + i)] * w * std::cos (t); im += x[(size_t) (a + i)] * w * std::sin (t); } return 4.0 * std::sqrt (re * re + im * im) / N; };
         e.setParams (q); auto a = play (e, 57, 1.0, fs); e.allNotesOff (true);
@@ -579,7 +580,7 @@ int main()
         bool all = true; std::string bad; double kuikka = 0;
         for (int t = 0; t < kh::Suodin::tCount; ++t)
         {
-            tk::Engine e; e.prepare (fs); e.setSample (v.get());
+            auto eP = std::make_unique<tk::Engine>(); auto& e = *eP; e.prepare (fs); e.setSample (v.get());
             tk::Params p; p.filterType = t; p.cutoff = 900.0f; p.reso = 0.8f; p.drive = 0.3f; p.luonne = 1.0f; p.fkey = 1.0f; e.setParams (p);
             const auto y = play (e, 57, 1.0, fs, 0.7);
             double pk = 0; bool fin = true; for (float s : y) { fin = fin && std::isfinite (s); pk = std::max (pk, (double) std::abs (s)); }
